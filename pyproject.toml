@@ -14,17 +14,17 @@ prefactor-livekit = { workspace = true }
 
 [dependency-groups]
 dev = [
-    "langchain>=1.0.0",
+    "langchain>=1.7.0",
     "langgraph>=1.0.0",
-    "langchain-openai>=0.3.0",
-    "langchain-anthropic>=0.4.0",
-    "livekit-agents~=1.5",
+    "langchain-openai>=1.8.10",
+    "langchain-anthropic>=1.9.1",
+    "livekit-agents~=1.9",
     "pytest>=8.2.0",
     "pytest-asyncio>=0.24.0",
     "aioresponses>=0.7.6",
     "rich>=13.0.0",
     "ty==0.0.109",
-    "ruff>=0.8.0",
+    "ruff>=0.17.7",
     "prefactor-core",
     "prefactor-http",
     "prefactor-langchain",
