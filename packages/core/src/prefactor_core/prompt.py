@@ -21,6 +21,9 @@ if TYPE_CHECKING:
 
 ToolsT = TypeVar("ToolsT")
 
+PROMPT_VERSION_MISSING_CODE = "agent_prompt_version_missing"
+"""Error code Prefactor returns when a prompt_managed agent has no prompt version."""
+
 
 class AgentPromptFallback(TypedDict, total=False):
     """Prompts in the agent's code.
@@ -173,6 +176,9 @@ def prompt_version_missing_error(
     Args:
         error: An error raised while registering an agent instance.
 
+    The error is recognised by its ``agent_prompt_version_missing`` code only.
+    The message text is kept on the result but isn't used to recognise it.
+
     Returns:
         An :class:`AgentPromptVersionMissingError` when ``error`` is Prefactor
         refusing to register a run of a prompt_managed agent that has no
@@ -180,16 +186,16 @@ def prompt_version_missing_error(
     """
     if not isinstance(error, PrefactorApiError):
         return None
-    message = str(error)
-    if error.code != "invalid_value" or "prompt" not in message:
+    if error.code != PROMPT_VERSION_MISSING_CODE:
         return None
     return AgentPromptVersionMissingError(
-        f"Prefactor did not register the run: {message}",
+        f"Prefactor did not register the run: {error}",
         cause=error,
     )
 
 
 __all__ = [
+    "PROMPT_VERSION_MISSING_CODE",
     "AgentPrompt",
     "AgentPromptFallback",
     "ToolDescription",

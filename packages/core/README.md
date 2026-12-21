@@ -133,13 +133,14 @@ async with handle.span("agent:llm") as span:
 When the agent is `prompt_managed`, Prefactor returns the prompt version the
 run must use when it registers. `create_agent_instance` raises
 `AgentPromptVersionMissingError` if the agent's environment has no prompt
-version.
+version, which Prefactor reports with the error code
+`agent_prompt_version_missing`.
 
 ```python
 handle.prompt_version  # -> AgentPromptVersion | None
 
 prompt = handle.agent_prompt(fallback={"system_prompt": "You are a support agent."})
-prompt.system_prompt      # stored value, or the fallback when there isn't one
+prompt.system_prompt  # stored value, or the fallback when there isn't one
 prompt.user_message
 prompt.tool_descriptions  # {tool name: ToolDescription}
 prompt.prompt_version_id  # None when only the prompts in code are in use

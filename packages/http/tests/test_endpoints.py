@@ -179,11 +179,15 @@ class TestAgentInstanceEndpoints:
         with pytest.raises(PrefactorValidationError) as raised:
             await self._register(
                 config,
-                {"status": "error", "code": "invalid_value", "message": message},
+                {
+                    "status": "error",
+                    "code": "agent_prompt_version_missing",
+                    "message": message,
+                },
                 status=400,
             )
 
-        assert raised.value.code == "invalid_value"
+        assert raised.value.code == "agent_prompt_version_missing"
         assert str(raised.value) == message
 
     @pytest.mark.asyncio

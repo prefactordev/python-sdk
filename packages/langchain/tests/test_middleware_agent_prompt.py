@@ -182,7 +182,7 @@ class TestMiddlewareAgentPrompt:
             error=PrefactorValidationError(
                 "The agent is prompt_managed but has no prompt version in this "
                 "environment.",
-                "invalid_value",
+                "agent_prompt_version_missing",
                 400,
                 {},
             )

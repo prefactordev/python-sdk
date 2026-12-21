@@ -126,6 +126,7 @@ class AgentInstanceClient:
         Raises:
             PrefactorApiError: On API errors, including when the agent is
                 prompt_managed and its environment has no prompt version
+                (code ``agent_prompt_version_missing``)
             PrefactorValidationError: On validation errors
         """
         if idempotency_key is not None:

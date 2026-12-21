@@ -172,13 +172,30 @@ class TestAgentPrompt:
 
 class TestPromptVersionMissingError:
     def test_recognises_the_missing_prompt_version_error(self):
-        error = PrefactorValidationError(MISSING_MESSAGE, "invalid_value", 400, {})
+        error = PrefactorValidationError(
+            MISSING_MESSAGE, "agent_prompt_version_missing", 400, {}
+        )
 
         missing = prompt_version_missing_error(error)
 
         assert isinstance(missing, AgentPromptVersionMissingError)
         assert missing.cause is error
         assert MISSING_MESSAGE in str(missing)
+
+    def test_recognises_the_code_whatever_the_message(self):
+        error = PrefactorValidationError(
+            "Some new wording", "agent_prompt_version_missing", 400, {}
+        )
+
+        missing = prompt_version_missing_error(error)
+
+        assert isinstance(missing, AgentPromptVersionMissingError)
+        assert "Some new wording" in str(missing)
+
+    def test_ignores_invalid_value_with_the_missing_prompt_version_message(self):
+        error = PrefactorValidationError(MISSING_MESSAGE, "invalid_value", 400, {})
+
+        assert prompt_version_missing_error(error) is None
 
     def test_ignores_other_invalid_value_errors(self):
         error = PrefactorValidationError("Bad agent_id", "invalid_value", 400, {})
@@ -226,7 +243,9 @@ class TestCreateAgentInstancePromptVersion:
 
     @pytest.mark.asyncio
     async def test_missing_prompt_version_raises_a_clear_error(self):
-        error = PrefactorValidationError(MISSING_MESSAGE, "invalid_value", 400, {})
+        error = PrefactorValidationError(
+            MISSING_MESSAGE, "agent_prompt_version_missing", 400, {}
+        )
         instances = _StubAgentInstances(error=error)
 
         with pytest.raises(AgentPromptVersionMissingError) as raised:
