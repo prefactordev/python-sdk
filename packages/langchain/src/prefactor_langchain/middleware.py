@@ -12,6 +12,9 @@ from typing import TYPE_CHECKING, Any, AsyncContextManager, Callable, cast
 from langchain.agents.middleware import AgentMiddleware
 from prefactor_core import (
     AgentInstanceHandle,
+    AgentPrompt,
+    AgentPromptFallback,
+    AgentPromptVersionMissingError,
     PrefactorCoreClient,
     PrefactorCoreConfig,
     PrefactorTelemetryFailureError,
@@ -31,6 +34,7 @@ from ._version import PACKAGE_VERSION as LANGCHAIN_PACKAGE_VERSION
 from .metadata_extractor import extract_token_usage
 from .schemas import LangChainToolSchemaConfig, register_langchain_schemas
 from .spans import AgentSpan, LLMSpan, ToolSpan
+from .tool_descriptions import apply_tool_descriptions
 
 logger = logging.getLogger("prefactor_langchain.middleware")
 LANGCHAIN_SDK_HEADER_ENTRY = f"{LANGCHAIN_PACKAGE_NAME}@{LANGCHAIN_PACKAGE_VERSION}"
@@ -475,6 +479,61 @@ class PrefactorMiddleware(AgentMiddleware):
     async def ensure_initialized(self) -> AgentInstanceHandle:
         """Initialize the middleware and return the agent instance handle."""
         return await self._ensure_initialized()
+
+    async def agent_prompt(
+        self, fallback: AgentPromptFallback | None = None
+    ) -> AgentPrompt:
+        """Register this run and return the prompts it should run with.
+
+        Call this at the start of each run, before the agent's first model
+        call. It registers the run with Prefactor, and the middleware's hooks
+        then use that run rather than registering another.
+
+        When the agent is prompt_managed, Prefactor returns the prompt version
+        the run must use, and its values win. The prompts in ``fallback`` fill
+        anything the prompt version doesn't have, and all of it when the agent
+        is not prompt_managed or Prefactor can't be reached. Use
+        ``agent_prompt.tools(tools)`` to apply stored tool descriptions to
+        LangChain tools.
+
+        Args:
+            fallback: Prompts in the agent's code.
+
+        Returns:
+            The prompts to run with.
+
+        Raises:
+            AgentPromptVersionMissingError: If the agent is prompt_managed and
+                its environment has no prompt version.
+
+        Example:
+            prompt = await middleware.agent_prompt(
+                fallback={"system_prompt": "You are a support agent."}
+            )
+            agent = create_agent(
+                model,
+                tools=prompt.tools([lookup_order]),
+                system_prompt=prompt.system_prompt,
+                middleware=[middleware],
+            )
+        """
+        try:
+            instance = await self._ensure_initialized()
+        except AgentPromptVersionMissingError:
+            raise
+        except PrefactorTelemetryFailureError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "Could not load the agent prompt from Prefactor; using the "
+                "fallback. %s",
+                exc,
+            )
+            return AgentPrompt.from_prompt_version(
+                None, fallback, tool_applier=apply_tool_descriptions
+            )
+
+        return instance.agent_prompt(fallback, tool_applier=apply_tool_descriptions)
 
     async def close(self) -> None:
         """Close the middleware and cleanup resources.

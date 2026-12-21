@@ -81,6 +81,43 @@ await middleware.close()  # closes the agent instance only
 await client.close()
 ```
 
+### Stored prompts and tool descriptions
+
+When an agent's prompts are managed in Prefactor (its execution mode is
+`prompt_managed`), each run must use the prompt version Prefactor gives it.
+Call `agent_prompt()` at the start of the run, before the agent's first model
+call. It registers the run, and the middleware then traces the agent under
+that run.
+
+```python
+from prefactor_core import AgentPromptVersionMissingError
+
+prompt = await middleware.agent_prompt(
+    fallback={"system_prompt": "You are a support agent."}
+)
+
+agent = create_agent(
+    model="openai:gpt-4o",
+    tools=prompt.tools([lookup_order, send_email]),
+    system_prompt=prompt.system_prompt,
+    middleware=[middleware],
+)
+result = await agent.ainvoke({"messages": [...]})
+```
+
+- Stored values win. The `fallback` prompts fill anything the prompt version
+  doesn't have, and all of it when the agent isn't `prompt_managed`.
+- `prompt.tools(tools)` returns copies of LangChain tools with the stored tool
+  descriptions and top-level parameter descriptions applied, matched by name.
+  Each tool keeps its own args schema and validation. Tools without a stored
+  description keep the description in code. `apply_tool_descriptions(tools,
+  prompt.tool_descriptions)` does the same.
+- `prompt.prompt_version_id` and `prompt.version_number` say which prompt
+  version is in use, or are `None` when only the prompts in code are used.
+- If the agent is `prompt_managed` but its environment has no prompt version,
+  `agent_prompt()` raises `AgentPromptVersionMissingError`. If Prefactor can't
+  be reached, it logs a warning and returns the fallback.
+
 ### SchemaRegistry composition
 
 Use a shared ``SchemaRegistry`` when you want custom workflow span types and
