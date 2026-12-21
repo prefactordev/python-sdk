@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from prefactor_http.models.agent_prompt_version import AgentPromptVersion
 from prefactor_http.models.types import AgentStatus, FinishStatus, InstancePurpose
 
 
@@ -331,6 +332,8 @@ class AgentInstance(BaseModel):
         purpose: Why this instance ran (live, smoke_test, eval)
         quality_payloads: Map of quality schema name to evaluation payload
         quality_summaries: Map of quality schema name to rendered summary
+        agent_prompt_version_id: Prompt version the instance ran with (null
+            when the agent is not prompt_managed)
     """
 
     type: Literal["agent_instance"]
@@ -351,3 +354,15 @@ class AgentInstance(BaseModel):
     purpose: InstancePurpose | None = None
     quality_payloads: dict[str, dict] | None = None
     quality_summaries: dict[str, str] | None = None
+    agent_prompt_version_id: str | None = None
+
+
+class RegisteredAgentInstance(AgentInstance):
+    """Agent instance returned by register, with the prompt version it must use.
+
+    Attributes:
+        agent_prompt_version: Prompt version the instance must use, or None
+            when the agent is not prompt_managed
+    """
+
+    agent_prompt_version: AgentPromptVersion | None = None

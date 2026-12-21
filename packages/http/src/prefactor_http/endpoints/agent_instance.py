@@ -12,7 +12,9 @@ from prefactor_http.models.agent_instance import (
     AgentInstance,
     AgentInstanceRecordQuality,
     FinishInstanceRequest,
+    RegisteredAgentInstance,
 )
+from prefactor_http.models.agent_prompt_version import AgentPromptVersion
 from prefactor_http.models.base import ApiResponse
 from prefactor_http.models.types import FinishStatus, InstancePurpose
 
@@ -63,6 +65,25 @@ class AgentInstanceClient:
             ) from exc
         return api_response.details
 
+    def _parse_register_response(self, response: dict) -> RegisteredAgentInstance:
+        """Parse a register response, including its agent prompt version."""
+        instance = self._parse_response(response, "agent_instances.register")
+        try:
+            prompt_version = response.get("agent_prompt_version")
+            return RegisteredAgentInstance(
+                **instance.model_dump(),
+                agent_prompt_version=(
+                    None
+                    if prompt_version is None
+                    else AgentPromptVersion.model_validate(prompt_version)
+                ),
+            )
+        except ValidationError as exc:
+            raise PrefactorResponseContractError(
+                "Invalid agent_prompt_version in response for agent_instances.register",
+                cause=exc,
+            ) from exc
+
     async def register(
         self,
         agent_version: dict,
@@ -74,7 +95,7 @@ class AgentInstanceClient:
         update_current_version: bool = True,
         purpose: InstancePurpose | None = None,
         external_identifier: str | None = None,
-    ) -> AgentInstance:
+    ) -> RegisteredAgentInstance:
         """Register a new agent instance.
 
         POST /api/v1/agent_instance/register
@@ -98,10 +119,13 @@ class AgentInstanceClient:
                 or ``"eval"``. Omitted (None) lets the API default to ``"live"``.
 
         Returns:
-            The created agent instance
+            The created agent instance, with the prompt version it must use
+            in ``agent_prompt_version``. That is None unless the agent is
+            prompt_managed.
 
         Raises:
-            PrefactorApiError: On API errors
+            PrefactorApiError: On API errors, including when the agent is
+                prompt_managed and its environment has no prompt version
             PrefactorValidationError: On validation errors
         """
         if idempotency_key is not None:
@@ -131,7 +155,7 @@ class AgentInstanceClient:
             json_data=payload,
         )
 
-        return self._parse_response(response, "agent_instances.register")
+        return self._parse_register_response(response)
 
     async def start(
         self,

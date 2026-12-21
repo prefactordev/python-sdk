@@ -6,6 +6,8 @@ from prefactor_http import (
     HttpClientConfig,
     PrefactorHttpClient,
     PrefactorResponseContractError,
+    PrefactorValidationError,
+    RegisteredAgentInstance,
 )
 from yarl import URL
 
@@ -64,6 +66,125 @@ def config():
 
 class TestAgentInstanceEndpoints:
     """Tests for AgentInstanceClient endpoints."""
+
+    REGISTER_URL = "https://api.test.com/api/v1/agent_instance/register"
+
+    async def _register(self, config, response: dict, status: int = 200):
+        with aioresponses() as m:
+            m.post(self.REGISTER_URL, payload=response, status=status)
+            async with PrefactorHttpClient(config) as client:
+                return await client.agent_instances.register(
+                    agent_id="agent-1",
+                    agent_version={},
+                    agent_schema_version={},
+                )
+
+    @pytest.mark.asyncio
+    async def test_register_parses_the_agent_prompt_version(self, config):
+        """register() returns the prompt version of a prompt_managed agent."""
+        result = await self._register(
+            config,
+            {
+                "status": "success",
+                "details": {**MOCK_INSTANCE, "agent_prompt_version_id": "apv-1"},
+                "agent_prompt_version": {
+                    "type": "agent_prompt_version",
+                    "id": "apv-1",
+                    "account_id": "acct-1",
+                    "agent_id": "agent-1",
+                    "version_number": 2,
+                    "content_sha256": "abc",
+                    "created_by_admin_user_id": None,
+                    "created_by_api_token_id": "tok-1",
+                    "inserted_at": NOW,
+                    "content": {
+                        "system_prompt": "You are a support agent.",
+                        "tools": [
+                            {
+                                "name": "lookup_order",
+                                "description": "Looks up an order by id.",
+                                "parameters": [
+                                    {"name": "order_id", "description": "Order id"},
+                                    {"name": "verbose"},
+                                ],
+                            },
+                            {"name": "search"},
+                        ],
+                    },
+                },
+            },
+        )
+
+        assert isinstance(result, RegisteredAgentInstance)
+        assert result.id == "inst-1"
+        assert result.agent_prompt_version_id == "apv-1"
+        version = result.agent_prompt_version
+        assert version is not None
+        assert version.id == "apv-1"
+        assert version.version_number == 2
+        assert version.content.system_prompt == "You are a support agent."
+        assert version.content.user_message is None
+        lookup, search = version.content.tools
+        assert lookup.description == "Looks up an order by id."
+        assert [(p.name, p.description) for p in lookup.parameters] == [
+            ("order_id", "Order id"),
+            ("verbose", None),
+        ]
+        assert search.description is None
+        assert search.parameters == []
+
+    @pytest.mark.asyncio
+    async def test_register_null_agent_prompt_version(self, config):
+        """register() returns no prompt version for other agents."""
+        result = await self._register(
+            config,
+            {
+                "status": "success",
+                "details": MOCK_INSTANCE,
+                "agent_prompt_version": None,
+            },
+        )
+
+        assert result.agent_prompt_version is None
+        assert result.agent_prompt_version_id is None
+
+    @pytest.mark.asyncio
+    async def test_register_without_agent_prompt_version_field(self, config):
+        """register() accepts responses from servers without prompt versions."""
+        result = await self._register(
+            config, {"status": "success", "details": MOCK_INSTANCE}
+        )
+
+        assert result.agent_prompt_version is None
+
+    @pytest.mark.asyncio
+    async def test_register_unreadable_agent_prompt_version(self, config):
+        """register() rejects a prompt version it can't read."""
+        with pytest.raises(PrefactorResponseContractError):
+            await self._register(
+                config,
+                {
+                    "status": "success",
+                    "details": MOCK_INSTANCE,
+                    "agent_prompt_version": {"id": "apv-1", "content": "text"},
+                },
+            )
+
+    @pytest.mark.asyncio
+    async def test_register_missing_prompt_version_error(self, config):
+        """register() raises the API error when there is no prompt version."""
+        message = (
+            "The agent is prompt_managed but has no prompt version in this environment."
+        )
+        with pytest.raises(PrefactorValidationError) as raised:
+            await self._register(
+                config,
+                {"status": "error", "code": "invalid_value", "message": message},
+                status=400,
+            )
+
+        assert raised.value.code == "invalid_value"
+        assert str(raised.value) == message
 
     @pytest.mark.asyncio
     async def test_register_with_update_current_version(self, config):

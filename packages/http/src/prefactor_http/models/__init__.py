@@ -20,8 +20,15 @@ from prefactor_http.models.agent_instance import (
     FinishInstanceRequest,
     QualitySchemaDetails,
     QualitySchemaForCreate,
+    RegisteredAgentInstance,
     RuntimeEnvironment,
     SpanTypeSchemaForCreate,
+)
+from prefactor_http.models.agent_prompt_version import (
+    AgentPromptVersion,
+    AgentPromptVersionContent,
+    AgentPromptVersionTool,
+    AgentPromptVersionToolParameter,
 )
 from prefactor_http.models.agent_span import AgentSpan
 from prefactor_http.models.base import ApiResponse
@@ -54,8 +61,14 @@ __all__ = [
     "FinishInstanceRequest",
     "QualitySchemaDetails",
     "QualitySchemaForCreate",
+    "RegisteredAgentInstance",
     "RuntimeEnvironment",
     "SpanTypeSchemaForCreate",
+    # AgentPromptVersion models
+    "AgentPromptVersion",
+    "AgentPromptVersionContent",
+    "AgentPromptVersionTool",
+    "AgentPromptVersionToolParameter",
     # Data risk models
     "ActionProfile",
     "DataCategories",

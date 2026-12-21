@@ -101,6 +101,9 @@ instance = await client.agent_instances.register(
     update_current_version=True,  # Optional: update the agent's current version
 )
 
+# For a prompt_managed agent, the prompt version the run must use; None otherwise
+instance.agent_prompt_version
+
 # Register with a deployment-scoped token
 instance = await client.agent_instances.register(
     agent_version={
