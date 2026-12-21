@@ -10,6 +10,7 @@ from .client import PrefactorCoreClient
 from .config import PrefactorCoreConfig, QueueConfig
 from .context_stack import SpanContextStack
 from .exceptions import (
+    AgentPromptVersionMissingError,
     ClientAlreadyInitializedError,
     ClientNotInitializedError,
     InstanceNotFoundError,
@@ -22,6 +23,12 @@ from .exceptions import (
 from .managers.agent_instance import AgentInstanceHandle
 from .models import AgentInstance, Span
 from .operations import Operation, OperationType
+from .prompt import (
+    AgentPrompt,
+    AgentPromptFallback,
+    ToolDescription,
+    ToolDescriptionApplier,
+)
 from .queue import InMemoryQueue, Queue, QueueClosedError, TaskExecutor
 from .runtime import build_runtime_environment
 from .schema_registry import SchemaRegistry
@@ -50,6 +57,12 @@ __all__ = [
     "SpanNotFoundError",
     "PrefactorTelemetryFailureError",
     "PrefactorTerminatedError",
+    "AgentPromptVersionMissingError",
+    # Prompts
+    "AgentPrompt",
+    "AgentPromptFallback",
+    "ToolDescription",
+    "ToolDescriptionApplier",
     # Models
     "AgentInstance",
     "Span",

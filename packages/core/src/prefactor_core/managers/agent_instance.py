@@ -10,10 +10,13 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from ..operations import Operation, OperationType
+from ..prompt import AgentPrompt, AgentPromptFallback, ToolDescriptionApplier
 from ..utils import generate_idempotency_key
 
 if TYPE_CHECKING:
     from prefactor_http.client import PrefactorHttpClient
+    from prefactor_http.models.agent_instance import RegisteredAgentInstance
+    from prefactor_http.models.agent_prompt_version import AgentPromptVersion
     from prefactor_http.models.types import FinishStatus, InstancePurpose
 
     from ..client import PrefactorCoreClient
@@ -89,7 +92,36 @@ class AgentInstanceManager:
         Returns:
             The instance ID (API-generated).
         """
-        result = await self._http.agent_instances.register(
+        result = await self.register_instance(
+            agent_id=agent_id,
+            agent_version=agent_version,
+            agent_schema_version=agent_schema_version,
+            instance_id=instance_id,
+            environment_id=environment_id,
+            purpose=purpose,
+            external_identifier=external_identifier,
+        )
+        return result.id
+
+    async def register_instance(
+        self,
+        agent_version: dict[str, Any],
+        agent_schema_version: dict[str, Any],
+        agent_id: str | None = None,
+        instance_id: str | None = None,
+        environment_id: str | None = None,
+        purpose: "InstancePurpose | None" = None,
+        external_identifier: str | None = None,
+    ) -> "RegisteredAgentInstance":
+        """Register a new agent instance and return the API's response.
+
+        Takes the same arguments as :meth:`register`.
+
+        Returns:
+            The registered instance, including the prompt version it must use
+            when the agent is prompt_managed.
+        """
+        return await self._http.agent_instances.register(
             agent_id=agent_id,
             agent_version=agent_version,
             agent_schema_version=agent_schema_version,
@@ -99,7 +131,6 @@ class AgentInstanceManager:
             purpose=purpose,
             external_identifier=external_identifier,
         )
-        return result.id
 
     async def start(
         self,
@@ -246,15 +277,19 @@ class AgentInstanceHandle:
         self,
         instance_id: str,
         client: "PrefactorCoreClient",
+        prompt_version: "AgentPromptVersion | None" = None,
     ) -> None:
         """Initialize the handle.
 
         Args:
             instance_id: The ID of the agent instance.
             client: The PrefactorCoreClient that created this handle.
+            prompt_version: The prompt version Prefactor returned when it
+                registered the instance, if any.
         """
         self._instance_id = instance_id
         self._client = client
+        self._prompt_version = prompt_version
         self._start_idempotency_key = generate_idempotency_key()
         self._finish_idempotency_key = generate_idempotency_key()
 
@@ -266,6 +301,42 @@ class AgentInstanceHandle:
             The unique identifier for this agent instance.
         """
         return self._instance_id
+
+    @property
+    def prompt_version(self) -> "AgentPromptVersion | None":
+        """Get the prompt version this instance must run with.
+
+        Returns:
+            The prompt version Prefactor returned when it registered the
+            instance, or None when the agent is not prompt_managed.
+        """
+        return self._prompt_version
+
+    def agent_prompt(
+        self,
+        fallback: AgentPromptFallback | None = None,
+        *,
+        tool_applier: ToolDescriptionApplier | None = None,
+    ) -> AgentPrompt:
+        """Return the prompts and tool descriptions this instance runs with.
+
+        Stored values from the instance's prompt version win. The prompts in
+        ``fallback`` fill anything the prompt version doesn't have, and all
+        of it when the agent is not prompt_managed.
+
+        Args:
+            fallback: Prompts in the agent's code.
+            tool_applier: Integration-specific function used by
+                :meth:`AgentPrompt.tools`. Integrations set this.
+
+        Returns:
+            The prompts to run with.
+        """
+        return AgentPrompt.from_prompt_version(
+            self._prompt_version,
+            fallback,
+            tool_applier=tool_applier,
+        )
 
     async def start(self, timestamp: datetime | None = None) -> None:
         """Mark the instance as started.

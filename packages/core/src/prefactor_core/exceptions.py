@@ -75,6 +75,23 @@ class PrefactorTerminatedError(PrefactorCoreError):
         self.reason = reason
 
 
+class AgentPromptVersionMissingError(PrefactorCoreError):
+    """Raised when Prefactor refuses to register a run with no prompt version.
+
+    Prefactor refuses to register a run of a prompt_managed agent when the
+    agent's environment has no prompt version. Set one in Prefactor, or stop
+    managing the agent's prompts there.
+
+    Args:
+        message: Human-readable error message.
+        cause: The API error Prefactor returned.
+    """
+
+    def __init__(self, message: str, *, cause: Exception) -> None:
+        super().__init__(message)
+        self.cause = cause
+
+
 __all__ = [
     "PrefactorCoreError",
     "ClientNotInitializedError",
@@ -84,4 +101,5 @@ __all__ = [
     "SpanNotFoundError",
     "PrefactorTelemetryFailureError",
     "PrefactorTerminatedError",
+    "AgentPromptVersionMissingError",
 ]

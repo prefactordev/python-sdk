@@ -128,6 +128,23 @@ async with handle.span("agent:llm") as span:
     ...
 ```
 
+#### Stored prompts
+
+When the agent is `prompt_managed`, Prefactor returns the prompt version the
+run must use when it registers. `create_agent_instance` raises
+`AgentPromptVersionMissingError` if the agent's environment has no prompt
+version.
+
+```python
+handle.prompt_version  # -> AgentPromptVersion | None
+
+prompt = handle.agent_prompt(fallback={"system_prompt": "You are a support agent."})
+prompt.system_prompt      # stored value, or the fallback when there isn't one
+prompt.user_message
+prompt.tool_descriptions  # {tool name: ToolDescription}
+prompt.prompt_version_id  # None when only the prompts in code are in use
+```
+
 ### `SpanContext`
 
 The object yielded by span context managers. Spans follow a three-phase lifecycle:

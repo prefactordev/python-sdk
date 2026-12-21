@@ -35,6 +35,7 @@ from .managers.agent_instance import AgentInstanceManager
 from .managers.span import SpanManager
 from .monitoring.termination_monitor import TerminationMonitor
 from .operations import Operation, OperationType
+from .prompt import prompt_version_missing_error
 from .queue.base import Queue
 from .queue.executor import TaskExecutor
 from .queue.memory import InMemoryQueue
@@ -443,6 +444,8 @@ class PrefactorCoreClient:
         Raises:
             ClientNotInitializedError: If the client is not initialized.
             ValueError: If no schema version provided and registry not configured.
+            AgentPromptVersionMissingError: If the agent is prompt_managed and
+                its environment has no prompt version.
         """
         self._ensure_initialized()
         self._raise_if_telemetry_failed()
@@ -482,21 +485,28 @@ class PrefactorCoreClient:
         # Import here to avoid circular import
         from .managers.agent_instance import AgentInstanceHandle
 
-        instance_id = await self._instance_manager.register(
-            agent_id=agent_id,
-            agent_version=agent_version,
-            agent_schema_version=final_schema_version,
-            instance_id=instance_id,
-            environment_id=environment_id,
-            purpose=purpose,
-            external_identifier=external_identifier,
-        )
+        try:
+            registered = await self._instance_manager.register_instance(
+                agent_id=agent_id,
+                agent_version=agent_version,
+                agent_schema_version=final_schema_version,
+                instance_id=instance_id,
+                environment_id=environment_id,
+                purpose=purpose,
+                external_identifier=external_identifier,
+            )
+        except Exception as exc:
+            missing = prompt_version_missing_error(exc)
+            if missing is not None:
+                raise missing from exc
+            raise
 
-        self._set_current_instance(instance_id)
+        self._set_current_instance(registered.id)
 
         return AgentInstanceHandle(
-            instance_id=instance_id,
+            instance_id=registered.id,
             client=self,
+            prompt_version=getattr(registered, "agent_prompt_version", None),
         )
 
     async def create_span(
