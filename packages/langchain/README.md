@@ -143,7 +143,10 @@ instance, and `agent_prompt()` keeps returning its prompt.
 
 We recommend that if `agent_prompt()` raises, you don't run the agent, because
 it doesn't have its current prompt. If you choose to run it anyway, catch
-`AgentPromptLoadError` and use your own prompt:
+`AgentPromptLoadError` and use your own prompt. The run won't be recorded:
+the middleware calls the model and tools as usual but doesn't trace them or
+register a run. The next run is recorded again after you call `close()` or
+`agent_prompt()`.
 
 ```python
 from prefactor_core import AgentPromptLoadError

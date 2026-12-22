@@ -513,3 +513,126 @@ class TestMiddlewareConcurrentFirstCalls:
         assert len(instances.start_calls) == 1
         assert instance.id == "inst-1"
         assert prompt.prompt_version is PROMPT_VERSION
+
+
+def _missing_prompt_version_error() -> PrefactorValidationError:
+    return PrefactorValidationError(
+        "The agent is prompt_managed but has no prompt version in this environment.",
+        "agent_prompt_version_missing",
+        400,
+        {},
+    )
+
+
+class TestMiddlewareRunAfterAFailedAgentPrompt:
+    """Tests for running the agent anyway after agent_prompt() raised."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "error",
+        [
+            _missing_prompt_version_error(),
+            PrefactorApiError("Server error", "internal_error", 503),
+        ],
+        ids=["prompt_version_missing", "server_error"],
+    )
+    async def test_the_run_is_not_recorded_and_calls_still_work(self, error, caplog):
+        """Model and tool calls work, and nothing registers or records the run."""
+        instances = _StubAgentInstances(error=error)
+
+        async def model_handler(request):
+            return "model result"
+
+        async def tool_handler(request):
+            return "tool result"
+
+        async def body(middleware):
+            with pytest.raises(AgentPromptLoadError):
+                await middleware.agent_prompt()
+            # The service has recovered, but this run must not be recorded
+            # against a prompt it didn't use.
+            instances.error = None
+            instances.result = SimpleNamespace(
+                id="inst-1", agent_prompt_version=PROMPT_VERSION
+            )
+            with caplog.at_level("WARNING", logger="prefactor_langchain.middleware"):
+                before = await middleware.abefore_agent({"messages": []}, None)
+                model = await middleware.awrap_model_call(
+                    SimpleNamespace(messages=[]), model_handler
+                )
+                tool = await middleware.awrap_tool_call(
+                    SimpleNamespace(tool_call={"name": "lookup_order", "args": {}}),
+                    tool_handler,
+                )
+                sync_model = middleware.wrap_model_call(
+                    SimpleNamespace(messages=[]), lambda request: "sync result"
+                )
+                after = await middleware.aafter_agent({"messages": []}, None)
+            return before, model, tool, sync_model, after
+
+        (before, model, tool, sync_model, after), stub_http = await _run(
+            instances, body
+        )
+
+        assert (before, model, tool, sync_model, after) == (
+            None,
+            "model result",
+            "tool result",
+            "sync result",
+            None,
+        )
+        assert len(instances.register_calls) == 1
+        assert stub_http.agent_spans.create_calls == []
+        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == 1
+        assert "won't be recorded" in warnings[0].getMessage()
+
+    @pytest.mark.asyncio
+    async def test_a_later_agent_prompt_call_tries_again(self):
+        """The next agent_prompt() registers again, and the hooks trace that run."""
+        instances = _StubAgentInstances(
+            outcomes=[
+                _missing_prompt_version_error(),
+                SimpleNamespace(id="inst-1", agent_prompt_version=PROMPT_VERSION),
+            ]
+        )
+
+        async def body(middleware):
+            with pytest.raises(AgentPromptVersionMissingError):
+                await middleware.agent_prompt()
+            prompt = await middleware.agent_prompt()
+            await middleware.abefore_agent({"messages": []}, None)
+            await middleware.aafter_agent({"messages": []}, None)
+            return prompt
+
+        prompt, stub_http = await _run(instances, body)
+
+        assert prompt.prompt_version is PROMPT_VERSION
+        assert len(instances.register_calls) == 2
+        assert [c["agent_instance_id"] for c in stub_http.agent_spans.create_calls] == [
+            "inst-1"
+        ]
+
+    @pytest.mark.asyncio
+    async def test_close_clears_the_failure_for_the_next_run(self):
+        """After close(), the next run registers and is recorded again."""
+        instances = _StubAgentInstances(
+            outcomes=[
+                _missing_prompt_version_error(),
+                SimpleNamespace(id="inst-1", agent_prompt_version=None),
+            ]
+        )
+
+        async def body(middleware):
+            with pytest.raises(AgentPromptLoadError):
+                await middleware.agent_prompt()
+            await middleware.close()
+            await middleware.abefore_agent({"messages": []}, None)
+            await middleware.aafter_agent({"messages": []}, None)
+
+        _, stub_http = await _run(instances, body)
+
+        assert len(instances.register_calls) == 2
+        assert [c["agent_instance_id"] for c in stub_http.agent_spans.create_calls] == [
+            "inst-1"
+        ]

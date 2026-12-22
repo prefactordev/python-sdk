@@ -83,7 +83,8 @@ class AgentPromptLoadError(PrefactorCoreError):
     ``cause``.
 
     Don't run the agent when this is raised: it doesn't have its current
-    prompt. To run it anyway, catch this error and use your own prompt.
+    prompt. To run it anyway, catch this error and use your own prompt. The
+    run won't be recorded.
 
     Args:
         message: Human-readable error message.

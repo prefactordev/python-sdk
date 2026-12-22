@@ -176,7 +176,7 @@ they are.
 The SDK has no built-in fallback prompt. We recommend that if registering the
 run raises, you don't run the agent, because it doesn't have its current
 prompt. If you choose to run it anyway, catch the error and use your own
-prompt.
+prompt. The run won't be recorded, because it isn't registered.
 
 ### `SpanContext`
 

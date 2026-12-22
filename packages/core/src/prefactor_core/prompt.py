@@ -6,7 +6,7 @@ version's values as they are stored.
 
 The SDK has no built-in fallback. If Prefactor can't give a run its prompt,
 the run should not go ahead. A caller who chooses to run anyway catches the
-error and supplies its own prompt.
+error and supplies its own prompt, and the run won't be recorded.
 """
 
 from __future__ import annotations

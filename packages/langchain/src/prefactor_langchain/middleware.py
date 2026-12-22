@@ -240,6 +240,7 @@ class PrefactorMiddleware(AgentMiddleware):
             self._get_termination_event = None
             self._init_lock: asyncio.Lock | None = None
             self._init_lock_loop: asyncio.AbstractEventLoop | None = None
+            self._prompt_load_failed = False
             return
 
         if client is None:
@@ -280,6 +281,7 @@ class PrefactorMiddleware(AgentMiddleware):
         self._get_termination_event = None
         self._init_lock = None
         self._init_lock_loop = None
+        self._prompt_load_failed = False
 
         if tool_schemas:
             self._tool_span_types = self._register_tool_schemas(client, tool_schemas)
@@ -406,6 +408,7 @@ class PrefactorMiddleware(AgentMiddleware):
         middleware._get_termination_event = None
         middleware._init_lock = None
         middleware._init_lock_loop = None
+        middleware._prompt_load_failed = False
         logger.debug("PrefactorMiddleware created via from_config()")
         return middleware
 
@@ -440,6 +443,23 @@ class PrefactorMiddleware(AgentMiddleware):
         Raises:
             ValueError: If client is not available.
         """
+        instance = await self._get_or_register(skip_after_prompt_failure=False)
+        assert instance is not None
+        return instance
+
+    async def _instance_for_tracing(self) -> AgentInstanceHandle | None:
+        """Return the run to trace under, registering it if needed.
+
+        Returns None when :meth:`agent_prompt` failed for this run, so the
+        caller runs without tracing. Registering then would record the run
+        against a prompt it didn't use, or fail again.
+        """
+        return await self._get_or_register(skip_after_prompt_failure=True)
+
+    async def _get_or_register(
+        self, *, skip_after_prompt_failure: bool
+    ) -> AgentInstanceHandle | None:
+        """Return the current run, or register one if there is none."""
         if self._instance is not None:
             return self._instance
 
@@ -449,6 +469,8 @@ class PrefactorMiddleware(AgentMiddleware):
         async with self._get_init_lock():
             if self._instance is not None:
                 return self._instance
+            if skip_after_prompt_failure and self._prompt_load_failed:
+                return None
             return await self._register_and_start()
 
     def _get_init_lock(self) -> asyncio.Lock:
@@ -578,7 +600,9 @@ class PrefactorMiddleware(AgentMiddleware):
 
         If this raises, don't run the agent: it doesn't have its current
         prompt. If you choose to run it anyway, catch the error and use your
-        own prompt.
+        own prompt. The run won't be recorded: the middleware's hooks call
+        the model and tools without tracing them, until :meth:`close` or the
+        next call to this method.
 
         Returns:
             The stored prompts and tool descriptions.
@@ -600,17 +624,28 @@ class PrefactorMiddleware(AgentMiddleware):
                 middleware=[middleware],
             )
         """
+        self._prompt_load_failed = False
         try:
             instance = await self._ensure_initialized()
         except AgentPromptLoadError:
+            self._record_prompt_load_failure()
             raise
         except Exception as err:
+            self._record_prompt_load_failure()
             detail = str(err) or type(err).__name__
             raise AgentPromptLoadError(
                 f"Could not load the agent prompt from Prefactor: {detail}",
                 cause=err,
             ) from err
         return instance.agent_prompt(tool_applier=apply_tool_descriptions)
+
+    def _record_prompt_load_failure(self) -> None:
+        """Stop tracing this run, because its prompt couldn't be loaded."""
+        self._prompt_load_failed = True
+        logger.warning(
+            "agent_prompt() couldn't load the prompt, so this run won't be "
+            "recorded in Prefactor"
+        )
 
     async def close(self) -> None:
         """Close the middleware and cleanup resources.
@@ -623,6 +658,7 @@ class PrefactorMiddleware(AgentMiddleware):
         it. A given ``instance`` is left for its owner to finish.
         """
         self._get_termination_event = None
+        self._prompt_load_failed = False
         captured_error: Exception | None = None
         pending_emit_error = self._pending_emit_error
         self._pending_emit_error = None
@@ -1032,7 +1068,9 @@ class PrefactorMiddleware(AgentMiddleware):
         """
         try:
             self._throw_if_terminated()
-            instance = await self._ensure_initialized()
+            instance = await self._instance_for_tracing()
+            if instance is None:
+                return None
 
             messages = []
             if hasattr(state, "get"):
@@ -1171,7 +1209,9 @@ class PrefactorMiddleware(AgentMiddleware):
             The model response.
         """
         self._throw_if_terminated()
-        instance = await self._ensure_initialized()
+        instance = await self._instance_for_tracing()
+        if instance is None:
+            return await handler(request)
 
         inputs = self._extract_model_inputs(request)
         span_data = LLMSpan(
@@ -1259,7 +1299,9 @@ class PrefactorMiddleware(AgentMiddleware):
             The tool response.
         """
         self._throw_if_terminated()
-        instance = await self._ensure_initialized()
+        instance = await self._instance_for_tracing()
+        if instance is None:
+            return await handler(request)
 
         inputs = self._extract_tool_inputs(request)
         tool_name = inputs.get("tool_name", "unknown_tool")
