@@ -13,6 +13,7 @@ from langchain.agents.middleware import AgentMiddleware
 from prefactor_core import (
     AgentInstanceHandle,
     AgentPrompt,
+    AgentPromptLoadError,
     PrefactorCoreClient,
     PrefactorCoreConfig,
     PrefactorTelemetryFailureError,
@@ -215,6 +216,7 @@ class PrefactorMiddleware(AgentMiddleware):
             self._instance = instance
             self._owns_instance = False
             self._owns_client = False
+            self._closed = False
             self._agent_span_cm: AsyncContextManager[SpanContext] | None = None
             self._agent_span_context: SpanContext | None = None
             self._agent_span_id: str | None = None
@@ -252,6 +254,7 @@ class PrefactorMiddleware(AgentMiddleware):
         self._instance: AgentInstanceHandle | None = None
         self._owns_instance = True
         self._owns_client = False
+        self._closed = False
 
         self._agent_span_cm: AsyncContextManager[SpanContext] | None = None
         self._agent_span_context: SpanContext | None = None
@@ -370,6 +373,7 @@ class PrefactorMiddleware(AgentMiddleware):
         middleware._instance = None
         middleware._owns_instance = True
         middleware._owns_client = True
+        middleware._closed = False
         middleware._agent_span_cm = None
         middleware._agent_span_context = None
         middleware._agent_span_id = None
@@ -504,10 +508,12 @@ class PrefactorMiddleware(AgentMiddleware):
 
         Raises:
             AgentPromptVersionMissingError: If the agent is prompt_managed and
-                its environment has no prompt version.
+                its environment has no prompt version. It is a subclass of
+                AgentPromptLoadError.
+            AgentPromptLoadError: If the prompt can't be loaded for any other
+                reason, such as a network, timeout, authentication or server
+                error. The underlying error is its ``cause``.
             ValueError: If the middleware has been closed.
-            Exception: Any other error from registering the run, such as a
-                network or API error, is raised unchanged.
 
         Example:
             prompt = await middleware.agent_prompt()
@@ -518,15 +524,28 @@ class PrefactorMiddleware(AgentMiddleware):
                 middleware=[middleware],
             )
         """
-        instance = await self._ensure_initialized()
+        if self._closed:
+            raise ValueError("The middleware has been closed")
+        try:
+            instance = await self._ensure_initialized()
+        except AgentPromptLoadError:
+            raise
+        except Exception as err:
+            detail = str(err) or type(err).__name__
+            raise AgentPromptLoadError(
+                f"Could not load the agent prompt from Prefactor: {detail}",
+                cause=err,
+            ) from err
         return instance.agent_prompt(tool_applier=apply_tool_descriptions)
 
     async def close(self) -> None:
         """Close the middleware and cleanup resources.
 
         Awaits all in-flight span-emit tasks first, then closes the agent
-        instance (if we created it) and finally the client.
+        instance (if we created it) and finally the client. After this,
+        :meth:`agent_prompt` raises ``ValueError``.
         """
+        self._closed = True
         captured_error: Exception | None = None
         pending_emit_error = self._pending_emit_error
         self._pending_emit_error = None

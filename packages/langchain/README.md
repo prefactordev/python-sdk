@@ -107,27 +107,32 @@ result = await agent.ainvoke({"messages": [...]})
 - `prompt.tools(tools)` returns copies of LangChain tools with the stored tool
   descriptions and top-level parameter descriptions applied, matched by name.
   Each tool keeps its own args schema and validation. Tools and parameters
-  without a stored description keep the description in code, so the tools
-  come back unchanged when the agent isn't `prompt_managed`.
+  without a stored description keep the description in code. When the agent
+  isn't `prompt_managed`, it returns `tools` as they are.
   `apply_tool_descriptions(tools, prompt.tool_descriptions)` does the same.
 - `prompt.prompt_version` says which prompt version is in use, or is `None`
   when the agent isn't `prompt_managed`.
 
-If the agent is `prompt_managed` but its environment has no prompt version,
-`agent_prompt()` raises `AgentPromptVersionMissingError`. Any other failure,
-such as Prefactor being unreachable or the middleware being closed, is raised
-as it is. The SDK has no built-in fallback prompt.
+If `agent_prompt()` can't load the prompt from Prefactor, it raises
+`AgentPromptLoadError` (from `prefactor_core`), with the underlying error, such
+as a network, timeout, authentication or server error, as its `cause`. If the
+agent is `prompt_managed` but its environment has no prompt version, it raises
+`AgentPromptVersionMissingError`, which is a subclass of
+`AgentPromptLoadError`. Calling `agent_prompt()` after `close()` raises
+`ValueError`. The SDK has no built-in fallback prompt.
 
 We recommend that if `agent_prompt()` raises, you don't run the agent, because
-it doesn't have its current prompt. If you choose to run it anyway, catch the
-error and use your own prompt:
+it doesn't have its current prompt. If you choose to run it anyway, catch
+`AgentPromptLoadError` and use your own prompt:
 
 ```python
+from prefactor_core import AgentPromptLoadError
+
 try:
     prompt = await middleware.agent_prompt()
     system_prompt = prompt.system_prompt or SYSTEM_PROMPT
     tools = prompt.tools(tools)
-except Exception:
+except AgentPromptLoadError:
     logger.exception("Running without the stored prompt")
     system_prompt = SYSTEM_PROMPT
 ```

@@ -9,6 +9,7 @@ import pytest
 from langchain_core.tools import tool
 from prefactor_core import (
     AgentInstanceHandle,
+    AgentPromptLoadError,
     AgentPromptVersionMissingError,
     PrefactorCoreClient,
     PrefactorCoreConfig,
@@ -197,36 +198,46 @@ class TestMiddlewareAgentPrompt:
         async def body(middleware):
             return await middleware.agent_prompt()
 
-        with pytest.raises(AgentPromptVersionMissingError):
+        with pytest.raises(AgentPromptVersionMissingError) as raised:
             await _run(instances, body)
 
+        assert isinstance(raised.value, AgentPromptLoadError)
+        assert raised.value.cause is instances.error
+
     @pytest.mark.asyncio
-    async def test_other_register_failures_raise(self):
-        """Raises any other register failure rather than returning a prompt."""
+    async def test_other_register_failures_raise_a_load_error(self):
+        """Raises AgentPromptLoadError for any other register failure."""
         error = PrefactorApiError("Server error", "internal_error", 503)
         instances = _StubAgentInstances(error=error)
 
         async def body(middleware):
-            with pytest.raises(PrefactorApiError) as raised:
+            with pytest.raises(AgentPromptLoadError) as raised:
                 await middleware.agent_prompt()
             return raised.value, middleware._instance
 
         (raised, instance), _ = await _run(instances, body)
 
-        assert raised is error
+        assert not isinstance(raised, AgentPromptVersionMissingError)
+        assert raised.cause is error
+        assert raised.__cause__ is error
+        assert str(raised) == (
+            "Could not load the agent prompt from Prefactor: Server error"
+        )
         assert instance is None
 
     @pytest.mark.asyncio
-    async def test_network_failures_raise(self):
-        """Raises when Prefactor can't be reached."""
+    async def test_network_failures_raise_a_load_error(self):
+        """Raises AgentPromptLoadError when Prefactor can't be reached."""
         error = ConnectionError("Prefactor is unreachable")
         instances = _StubAgentInstances(error=error)
 
         async def body(middleware):
             return await middleware.agent_prompt()
 
-        with pytest.raises(ConnectionError):
+        with pytest.raises(AgentPromptLoadError) as raised:
             await _run(instances, body)
+
+        assert raised.value.cause is error
 
     @pytest.mark.asyncio
     async def test_failed_start_does_not_keep_the_run(self):
@@ -242,7 +253,7 @@ class TestMiddlewareAgentPrompt:
                     "start",
                     side_effect=RuntimeError("queue closed"),
                 ),
-                pytest.raises(RuntimeError),
+                pytest.raises(AgentPromptLoadError),
             ):
                 await middleware.agent_prompt()
             return middleware._instance
@@ -250,6 +261,52 @@ class TestMiddlewareAgentPrompt:
         instance, _ = await _run(instances, body)
 
         assert instance is None
+
+    @pytest.mark.asyncio
+    async def test_raises_after_close_with_a_client(self):
+        """Raises after close() rather than registering another run."""
+        instances = _StubAgentInstances(
+            result=SimpleNamespace(id="inst-1", agent_prompt_version=PROMPT_VERSION)
+        )
+
+        async def body(middleware):
+            await middleware.agent_prompt()
+            await middleware.close()
+            with pytest.raises(ValueError, match="closed"):
+                await middleware.agent_prompt()
+
+        await _run(instances, body)
+
+        assert len(instances.register_calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_returns_and_then_rejects_the_prompt_of_a_given_instance(self):
+        """Returns a given instance's prompt, and raises after close()."""
+        instances = _StubAgentInstances(
+            result=SimpleNamespace(id="inst-1", agent_prompt_version=PROMPT_VERSION)
+        )
+        stub_http = _StubHttpClient(instances)
+
+        with patch("prefactor_core.client.PrefactorHttpClient", return_value=stub_http):
+            client = PrefactorCoreClient(_config())
+            await client.initialize()
+            try:
+                instance = await client.create_agent_instance(
+                    agent_id="agent-1",
+                    agent_version={"name": "v1"},
+                    agent_schema_version={"span_schemas": {}},
+                )
+                middleware = PrefactorMiddleware(instance=instance)
+
+                prompt = await middleware.agent_prompt()
+                await middleware.close()
+                with pytest.raises(ValueError, match="closed"):
+                    await middleware.agent_prompt()
+            finally:
+                await client.close()
+
+        assert prompt.prompt_version is PROMPT_VERSION
+        assert len(instances.register_calls) == 1
 
     @pytest.mark.asyncio
     async def test_raises_after_close(self):
