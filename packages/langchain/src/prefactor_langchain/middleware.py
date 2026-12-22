@@ -226,7 +226,7 @@ class PrefactorMiddleware(AgentMiddleware):
             self._instance = instance
             self._owns_instance = False
             self._owns_client = False
-            self._closed = False
+            self._client_config: PrefactorCoreConfig | None = None
             self._agent_span_cm: AsyncContextManager[SpanContext] | None = None
             self._agent_span_context: SpanContext | None = None
             self._agent_span_id: str | None = None
@@ -267,7 +267,7 @@ class PrefactorMiddleware(AgentMiddleware):
         self._instance: AgentInstanceHandle | None = None
         self._owns_instance = True
         self._owns_client = False
-        self._closed = False
+        self._client_config = None
 
         self._agent_span_cm: AsyncContextManager[SpanContext] | None = None
         self._agent_span_context: SpanContext | None = None
@@ -394,7 +394,7 @@ class PrefactorMiddleware(AgentMiddleware):
         middleware._instance = None
         middleware._owns_instance = True
         middleware._owns_client = True
-        middleware._closed = False
+        middleware._client_config = config
         middleware._agent_span_cm = None
         middleware._agent_span_context = None
         middleware._agent_span_id = None
@@ -468,6 +468,12 @@ class PrefactorMiddleware(AgentMiddleware):
         Raises:
             ValueError: If client is not available.
         """
+        if self._client is None and self._client_config is not None:
+            # close() closed the client this middleware owns, so open a new one
+            # for the next run.
+            self._client = PrefactorCoreClient(
+                self._client_config, sdk_header_entry=LANGCHAIN_SDK_HEADER_ENTRY
+            )
         if self._client is None:
             raise ValueError("Client is not available - middleware has been closed")
 
@@ -584,7 +590,6 @@ class PrefactorMiddleware(AgentMiddleware):
             AgentPromptLoadError: If the prompt can't be loaded for any other
                 reason, such as a network, timeout, authentication or server
                 error. The underlying error is its ``cause``.
-            ValueError: If the middleware has been closed.
 
         Example:
             prompt = await middleware.agent_prompt()
@@ -595,8 +600,6 @@ class PrefactorMiddleware(AgentMiddleware):
                 middleware=[middleware],
             )
         """
-        if self._closed:
-            raise ValueError("The middleware has been closed")
         try:
             instance = await self._ensure_initialized()
         except AgentPromptLoadError:
@@ -612,11 +615,14 @@ class PrefactorMiddleware(AgentMiddleware):
     async def close(self) -> None:
         """Close the middleware and cleanup resources.
 
-        Awaits all in-flight span-emit tasks first, then closes the agent
-        instance (if we created it) and finally the client. After this,
-        :meth:`agent_prompt` raises ``ValueError``.
+        Awaits all in-flight span-emit tasks first, then finishes the agent
+        instance (if we created it) and finally closes the client (if we
+        created it). This ends the current run. The middleware can be used
+        again: the next :meth:`agent_prompt` call or agent run registers a new
+        run, and a middleware from :meth:`from_config` opens a new client for
+        it. A given ``instance`` is left for its owner to finish.
         """
-        self._closed = True
+        self._get_termination_event = None
         captured_error: Exception | None = None
         pending_emit_error = self._pending_emit_error
         self._pending_emit_error = None
@@ -664,7 +670,6 @@ class PrefactorMiddleware(AgentMiddleware):
                 captured_error = self._prefer_shutdown_error(captured_error, exc)
             finally:
                 self._client = None
-                self._owns_client = False
 
         if captured_error is not None:
             raise captured_error

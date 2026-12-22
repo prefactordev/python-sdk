@@ -111,6 +111,9 @@ agent = create_agent(
     middleware=[middleware],
 )
 result = await agent.ainvoke({"messages": [...]})
+
+# End the run. The next agent_prompt() call registers a new one.
+await middleware.close()
 ```
 
 - `prompt.system_prompt` and `prompt.user_message` are the stored values as
@@ -130,8 +133,13 @@ If `agent_prompt()` can't load the prompt from Prefactor, it raises
 as a network, timeout, authentication or server error, as its `cause`. If the
 run is `prompt_managed` but the environment has no prompt version, it raises
 `AgentPromptVersionMissingError`, which is a subclass of
-`AgentPromptLoadError`. Calling `agent_prompt()` after `close()` raises
-`ValueError`. The SDK has no built-in fallback prompt.
+`AgentPromptLoadError`. The SDK has no built-in fallback prompt.
+
+`close()` ends the current run. You can reuse the middleware: call
+`agent_prompt()` again at the start of the next run and it registers a new
+run. A middleware from `from_config()` opens a new client for it. With a
+middleware you created from an `instance`, `close()` doesn't finish that
+instance, and `agent_prompt()` keeps returning its prompt.
 
 We recommend that if `agent_prompt()` raises, you don't run the agent, because
 it doesn't have its current prompt. If you choose to run it anyway, catch

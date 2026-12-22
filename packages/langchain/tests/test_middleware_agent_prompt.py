@@ -401,25 +401,35 @@ class TestMiddlewareAgentPrompt:
         assert raised.cause is error
 
     @pytest.mark.asyncio
-    async def test_raises_after_close_with_a_client(self):
-        """Raises after close() rather than registering another run."""
+    async def test_close_ends_the_run_and_the_next_call_registers_another(self):
+        """After close(), agent_prompt() registers a new run on the same client."""
         instances = _StubAgentInstances(
-            result=SimpleNamespace(id="inst-1", agent_prompt_version=PROMPT_VERSION)
+            outcomes=[
+                SimpleNamespace(id="inst-1", agent_prompt_version=PROMPT_VERSION),
+                SimpleNamespace(id="inst-2", agent_prompt_version=PROMPT_VERSION),
+            ]
         )
 
         async def body(middleware):
             await middleware.agent_prompt()
+            first = await middleware.ensure_initialized()
             await middleware.close()
-            with pytest.raises(ValueError, match="closed"):
-                await middleware.agent_prompt()
+            prompt = await middleware.agent_prompt()
+            second = await middleware.ensure_initialized()
+            return first, second, prompt
 
-        await _run(instances, body)
+        (first, second, prompt), _ = await _run(instances, body)
 
-        assert len(instances.register_calls) == 1
+        assert len(instances.register_calls) == 2
+        assert (first.id, second.id) == ("inst-1", "inst-2")
+        assert prompt.prompt_version is PROMPT_VERSION
+        assert [
+            (c["agent_instance_id"], c["status"]) for c in instances.finish_calls
+        ] == [("inst-1", "complete"), ("inst-2", "complete")]
 
     @pytest.mark.asyncio
-    async def test_returns_and_then_rejects_the_prompt_of_a_given_instance(self):
-        """Returns a given instance's prompt, and raises after close()."""
+    async def test_given_instance_keeps_its_prompt_after_close(self):
+        """With a given instance, close() leaves it alone and keeps its prompt."""
         instances = _StubAgentInstances(
             result=SimpleNamespace(id="inst-1", agent_prompt_version=PROMPT_VERSION)
         )
@@ -433,24 +443,29 @@ class TestMiddlewareAgentPrompt:
                     agent_id="agent-1",
                     agent_version={"name": "v1"},
                     agent_schema_version={"span_schemas": {}},
+                    execution_mode="prompt_managed",
                 )
                 middleware = PrefactorMiddleware(instance=instance)
 
-                prompt = await middleware.agent_prompt()
+                first = await middleware.agent_prompt()
                 await middleware.close()
-                with pytest.raises(ValueError, match="closed"):
-                    await middleware.agent_prompt()
+                second = await middleware.agent_prompt()
             finally:
                 await client.close()
 
-        assert prompt.prompt_version is PROMPT_VERSION
+        assert first.prompt_version is PROMPT_VERSION
+        assert second.prompt_version is PROMPT_VERSION
         assert len(instances.register_calls) == 1
+        assert instances.finish_calls == []
 
     @pytest.mark.asyncio
-    async def test_raises_after_close(self):
-        """Raises when called after the middleware is closed."""
+    async def test_from_config_registers_another_run_after_close(self):
+        """A middleware from from_config() opens a new client after close()."""
         instances = _StubAgentInstances(
-            result=SimpleNamespace(id="inst-1", agent_prompt_version=PROMPT_VERSION)
+            outcomes=[
+                SimpleNamespace(id="inst-1", agent_prompt_version=PROMPT_VERSION),
+                SimpleNamespace(id="inst-2", agent_prompt_version=PROMPT_VERSION),
+            ]
         )
         stub_http = _StubHttpClient(instances)
 
@@ -459,14 +474,21 @@ class TestMiddlewareAgentPrompt:
                 api_url="https://api.test.com",
                 api_token="token",
                 agent_id="agent-1",
+                execution_mode="prompt_managed",
             )
             await middleware.agent_prompt()
             await middleware.close()
 
-            with pytest.raises(ValueError, match="closed"):
-                await middleware.agent_prompt()
+            prompt = await middleware.agent_prompt()
+            second = await middleware.ensure_initialized()
+            await middleware.close()
 
-        assert len(instances.register_calls) == 1
+        assert prompt.prompt_version is PROMPT_VERSION
+        assert second.id == "inst-2"
+        assert len(instances.register_calls) == 2
+        assert [
+            (c["agent_instance_id"], c["status"]) for c in instances.finish_calls
+        ] == [("inst-1", "complete"), ("inst-2", "complete")]
 
 
 class TestMiddlewareConcurrentFirstCalls:
