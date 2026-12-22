@@ -49,7 +49,11 @@ def _apply(tool: BaseTool, stored: ToolDescription) -> BaseTool:
         update["description"] = stored.description
 
     if stored.parameters:
-        args_schema = tool.args_schema
+        args_schema: Any = tool.args_schema
+        if args_schema is None:
+            # A BaseTool subclass without an args_schema has its schema
+            # inferred from ``_run``; describe a copy of that schema.
+            args_schema = tool.get_input_schema()
         if isinstance(args_schema, type) and issubclass(args_schema, BaseModel):
             update["args_schema"] = _describe_model(args_schema, stored.parameters)
         elif isinstance(args_schema, dict):
@@ -57,8 +61,9 @@ def _apply(tool: BaseTool, stored: ToolDescription) -> BaseTool:
                 args_schema, stored.parameters
             )
         else:
-            logger.debug(
-                "Tool %s has no args schema to apply parameter descriptions to",
+            logger.warning(
+                "Tool %s has no args schema, so its stored parameter "
+                "descriptions were not applied",
                 tool.name,
             )
 

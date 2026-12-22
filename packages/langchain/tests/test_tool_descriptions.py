@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Annotated
 
 import pytest
-from langchain_core.tools import InjectedToolArg, StructuredTool, tool
+from langchain_core.tools import BaseTool, InjectedToolArg, StructuredTool, tool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from prefactor_core import ToolDescription
 from prefactor_langchain import apply_tool_descriptions
@@ -13,6 +14,8 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 
 class LookupArgs(BaseModel):
+    """Args schema with a constraint and a validator."""
+
     order_id: Annotated[str, Field(min_length=3, description="Code order id")]
     verbose: bool = Field(default=False, description="Code verbose")
 
@@ -39,7 +42,10 @@ def _function(tool_obj) -> dict:
 
 
 class TestApplyToolDescriptions:
+    """Tests for apply_tool_descriptions."""
+
     def test_applies_tool_and_parameter_descriptions(self):
+        """Applies stored tool and parameter descriptions."""
         [patched] = apply_tool_descriptions(
             [lookup_order],
             {
@@ -59,6 +65,7 @@ class TestApplyToolDescriptions:
         assert properties["verbose"]["default"] is False
 
     def test_keeps_the_tool_validation(self):
+        """Keeps the tool's validators and constraints."""
         [patched] = apply_tool_descriptions(
             [lookup_order],
             {
@@ -73,6 +80,7 @@ class TestApplyToolDescriptions:
             patched.invoke({"order_id": "a"})
 
     def test_does_not_change_the_tools_passed_in(self):
+        """Leaves the tools passed in unchanged."""
         apply_tool_descriptions(
             [lookup_order],
             {
@@ -89,6 +97,8 @@ class TestApplyToolDescriptions:
         assert lookup_order.args_schema is LookupArgs
 
     def test_tools_without_stored_descriptions_are_returned_unchanged(self):
+        """Returns tools without stored descriptions as they are."""
+
         def plain(value: str) -> str:
             return value
 
@@ -102,6 +112,7 @@ class TestApplyToolDescriptions:
         assert result[2] is plain
 
     def test_description_only_keeps_the_args_schema(self):
+        """Keeps the args schema when only the description is stored."""
         [patched] = apply_tool_descriptions(
             [search], {"search": ToolDescription(description="Stored search")}
         )
@@ -111,6 +122,7 @@ class TestApplyToolDescriptions:
         assert patched.args_schema is search.args_schema
 
     def test_unknown_parameters_are_ignored(self):
+        """Ignores stored descriptions for parameters the tool doesn't have."""
         [patched] = apply_tool_descriptions(
             [search],
             {"search": ToolDescription(parameters={"missing": "Not a parameter"})},
@@ -121,6 +133,8 @@ class TestApplyToolDescriptions:
         assert "description" not in properties["query"]
 
     def test_injected_arguments_stay_hidden(self):
+        """Keeps injected arguments out of the model-facing schema."""
+
         @tool
         def lookup_user(query: str, user_id: Annotated[str, InjectedToolArg]) -> str:
             """Code description."""
@@ -138,6 +152,7 @@ class TestApplyToolDescriptions:
         assert patched.invoke({"query": "a", "user_id": "u"}) == "a:u"
 
     def test_json_schema_args(self):
+        """Applies parameter descriptions to a JSON schema args schema."""
         json_tool = StructuredTool(
             name="json_tool",
             description="Code description",
@@ -158,3 +173,50 @@ class TestApplyToolDescriptions:
             "Stored city"
         )
         assert json_tool.args_schema["properties"]["city"]["description"] == "Code"
+
+    def test_tool_without_an_args_schema_uses_its_inferred_schema(self):
+        """Applies parameter descriptions to a tool whose schema is inferred."""
+
+        class Weather(BaseTool):
+            name: str = "weather"
+            description: str = "Code weather description"
+
+            def _run(self, city: str) -> str:
+                return city
+
+        weather = Weather()
+        assert weather.args_schema is None
+
+        [patched] = apply_tool_descriptions(
+            [weather],
+            {"weather": ToolDescription(parameters={"city": "Stored city"})},
+        )
+
+        properties = _function(patched)["parameters"]["properties"]
+        assert properties["city"]["description"] == "Stored city"
+        assert patched.invoke({"city": "Paris"}) == "Paris"
+        assert weather.args_schema is None
+
+    def test_warns_when_parameter_descriptions_cannot_be_applied(self, caplog):
+        """Logs a warning when a tool has no schema to describe."""
+
+        class NoSchema(BaseTool):
+            name: str = "no_schema"
+            description: str = "Code description"
+
+            def _run(self, *args, **kwargs) -> str:
+                return "ok"
+
+            def get_input_schema(self, config=None):
+                return None  # type: ignore[return-value]
+
+        with caplog.at_level(
+            logging.WARNING, logger="prefactor_langchain.tool_descriptions"
+        ):
+            [patched] = apply_tool_descriptions(
+                [NoSchema()],
+                {"no_schema": ToolDescription(parameters={"value": "Stored"})},
+            )
+
+        assert patched.name == "no_schema"
+        assert "no_schema" in caplog.text
