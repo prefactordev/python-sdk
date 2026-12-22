@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Literal
 from unittest.mock import patch
@@ -50,17 +51,34 @@ PROMPT_VERSION = AgentPromptVersion.model_validate(
 
 
 class _StubAgentInstances:
-    """Stand-in for the HTTP agent_instances endpoint."""
+    """Stand-in for the HTTP agent_instances endpoint.
 
-    def __init__(self, result=None, error: Exception | None = None) -> None:
+    ``outcomes``, when given, are used one per register call in order: an
+    exception is raised and anything else is returned.
+    """
+
+    def __init__(
+        self,
+        result=None,
+        error: Exception | None = None,
+        outcomes: list | None = None,
+    ) -> None:
         self.result = result
         self.error = error
+        self.outcomes = list(outcomes) if outcomes is not None else None
         self.register_calls: list[dict] = []
         self.start_calls: list[dict] = []
         self.finish_calls: list[dict] = []
 
     async def register(self, **kwargs):
         self.register_calls.append(kwargs)
+        # Yield so that concurrent first calls can overlap here.
+        await asyncio.sleep(0)
+        if self.outcomes is not None:
+            outcome = self.outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
         if self.error is not None:
             raise self.error
         return self.result
@@ -449,3 +467,27 @@ class TestMiddlewareAgentPrompt:
                 await middleware.agent_prompt()
 
         assert len(instances.register_calls) == 1
+
+
+class TestMiddlewareConcurrentFirstCalls:
+    """Tests for first calls that run at the same time."""
+
+    @pytest.mark.asyncio
+    async def test_concurrent_first_calls_register_one_run(self):
+        """Two first calls at the same time register only one run."""
+        instances = _StubAgentInstances(
+            result=SimpleNamespace(id="inst-1", agent_prompt_version=PROMPT_VERSION)
+        )
+
+        async def body(middleware):
+            prompt, instance = await asyncio.gather(
+                middleware.agent_prompt(), middleware.ensure_initialized()
+            )
+            return prompt, instance
+
+        (prompt, instance), _ = await _run(instances, body)
+
+        assert len(instances.register_calls) == 1
+        assert len(instances.start_calls) == 1
+        assert instance.id == "inst-1"
+        assert prompt.prompt_version is PROMPT_VERSION

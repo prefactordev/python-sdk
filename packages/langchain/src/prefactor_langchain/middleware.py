@@ -238,6 +238,8 @@ class PrefactorMiddleware(AgentMiddleware):
                 self._register_tool_schemas(None, tool_schemas) if tool_schemas else {}
             )
             self._get_termination_event = None
+            self._init_lock: asyncio.Lock | None = None
+            self._init_lock_loop: asyncio.AbstractEventLoop | None = None
             return
 
         if client is None:
@@ -276,6 +278,8 @@ class PrefactorMiddleware(AgentMiddleware):
         self._pending_emit_error: Exception | None = None
         self._tool_span_types = {}
         self._get_termination_event = None
+        self._init_lock = None
+        self._init_lock_loop = None
 
         if tool_schemas:
             self._tool_span_types = self._register_tool_schemas(client, tool_schemas)
@@ -400,6 +404,8 @@ class PrefactorMiddleware(AgentMiddleware):
         middleware._pending_emit_error = None
         middleware._tool_span_types = tool_span_types
         middleware._get_termination_event = None
+        middleware._init_lock = None
+        middleware._init_lock_loop = None
         logger.debug("PrefactorMiddleware created via from_config()")
         return middleware
 
@@ -437,6 +443,31 @@ class PrefactorMiddleware(AgentMiddleware):
         if self._instance is not None:
             return self._instance
 
+        # Two first calls can run at the same time, for example agent_prompt()
+        # and a hook. The lock makes the second one wait and reuse the run the
+        # first one registers.
+        async with self._get_init_lock():
+            if self._instance is not None:
+                return self._instance
+            return await self._register_and_start()
+
+    def _get_init_lock(self) -> asyncio.Lock:
+        """Return the lock for first calls, made for the running event loop."""
+        loop = asyncio.get_running_loop()
+        if self._init_lock is None or self._init_lock_loop is not loop:
+            self._init_lock = asyncio.Lock()
+            self._init_lock_loop = loop
+        return self._init_lock
+
+    async def _register_and_start(self) -> AgentInstanceHandle:
+        """Register a new run and start it.
+
+        Returns:
+            The agent instance handle.
+
+        Raises:
+            ValueError: If client is not available.
+        """
         if self._client is None:
             raise ValueError("Client is not available - middleware has been closed")
 
