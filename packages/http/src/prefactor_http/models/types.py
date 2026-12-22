@@ -9,3 +9,9 @@ AgentStatus = Literal[
 ]
 FinishStatus = Literal["complete", "failed", "cancelled"]
 InstancePurpose = Literal["live", "smoke_test", "eval"]
+ExecutionMode = Literal["remote", "prompt_managed"]
+"""How an agent version runs.
+
+``"prompt_managed"`` when the calling code uses the prompt version Prefactor
+returns, ``"remote"`` when its prompt is in its own code.
+"""

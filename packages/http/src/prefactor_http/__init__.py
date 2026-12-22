@@ -68,7 +68,12 @@ from prefactor_http.models.bulk import (
     BulkRequest,
     BulkResponse,
 )
-from prefactor_http.models.types import AgentStatus, FinishStatus, InstancePurpose
+from prefactor_http.models.types import (
+    AgentStatus,
+    ExecutionMode,
+    FinishStatus,
+    InstancePurpose,
+)
 
 __all__ = [
     # Main client
@@ -87,6 +92,7 @@ __all__ = [
     # Type definitions
     "AgentStatus",
     "FinishStatus",
+    "ExecutionMode",
     "InstancePurpose",
     # AgentInstance models
     "AgentInstance",

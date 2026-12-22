@@ -103,7 +103,9 @@ class AgentInstanceClient:
         Args:
             agent_id: Agent ID. Omit when using a deployment-scoped token.
             agent_version: Version info dict with name, external_identifier,
-                description
+                description and execution_mode. Set execution_mode to
+                ``"prompt_managed"`` to get the stored prompt version back;
+                the API defaults it to ``"remote"``.
             agent_schema_version: Schema version dict with external_identifier
                 and span type definitions (span_type_schemas, span_schemas,
                 and/or span_result_schemas)
@@ -120,12 +122,12 @@ class AgentInstanceClient:
 
         Returns:
             The created agent instance, with the prompt version it must use
-            in ``agent_prompt_version``. That is None unless the agent is
-            prompt_managed.
+            in ``agent_prompt_version``. That is None unless
+            ``agent_version["execution_mode"]`` is ``"prompt_managed"``.
 
         Raises:
-            PrefactorApiError: On API errors, including when the agent is
-                prompt_managed and its environment has no prompt version
+            PrefactorApiError: On API errors, including when execution_mode
+                is prompt_managed and the environment has no prompt version
                 (code ``agent_prompt_version_missing``)
             PrefactorValidationError: On validation errors
         """

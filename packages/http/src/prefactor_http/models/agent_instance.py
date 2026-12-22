@@ -8,7 +8,12 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from prefactor_http.models.agent_prompt_version import AgentPromptVersion
-from prefactor_http.models.types import AgentStatus, FinishStatus, InstancePurpose
+from prefactor_http.models.types import (
+    AgentStatus,
+    ExecutionMode,
+    FinishStatus,
+    InstancePurpose,
+)
 
 
 class ActionProfile(BaseModel):
@@ -230,12 +235,16 @@ class AgentVersionForRegister(BaseModel):
         external_identifier: External identifier for the version (e.g., "v1.0.0")
         description: Optional description of the version
         runtime_environment: Runtime environment metadata
+        execution_mode: ``"prompt_managed"`` when the calling code uses the
+            prompt version Prefactor returns, ``"remote"`` when its prompt
+            is in its own code. The API defaults to ``"remote"``.
     """
 
     name: str | None = None
     external_identifier: str | None = None
     description: str | None = None
     runtime_environment: RuntimeEnvironment | None = None
+    execution_mode: ExecutionMode | None = None
 
 
 class AgentSchemaVersionForRegister(BaseModel):
