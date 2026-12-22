@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import logging
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from langchain_core.tools import tool
 from prefactor_core import (
+    AgentInstanceHandle,
     AgentPromptVersionMissingError,
     PrefactorCoreClient,
     PrefactorCoreConfig,
@@ -48,6 +48,8 @@ PROMPT_VERSION = AgentPromptVersion.model_validate(
 
 
 class _StubAgentInstances:
+    """Stand-in for the HTTP agent_instances endpoint."""
+
     def __init__(self, result=None, error: Exception | None = None) -> None:
         self.result = result
         self.error = error
@@ -72,6 +74,8 @@ class _StubAgentInstances:
 
 
 class _StubAgentSpans:
+    """Stand-in for the HTTP agent_spans endpoint."""
+
     def __init__(self) -> None:
         self.create_calls: list[dict] = []
 
@@ -84,6 +88,8 @@ class _StubAgentSpans:
 
 
 class _StubHttpClient:
+    """Stand-in for PrefactorHttpClient."""
+
     def __init__(self, agent_instances: _StubAgentInstances) -> None:
         self.agent_instances = agent_instances
         self.agent_spans = _StubAgentSpans()
@@ -123,19 +129,17 @@ async def _run(agent_instances: _StubAgentInstances, body):
 
 
 class TestMiddlewareAgentPrompt:
+    """Tests for loading the stored prompt through the middleware."""
+
     @pytest.mark.asyncio
     async def test_returns_the_stored_prompt_and_reuses_the_run(self):
+        """Returns the stored prompt and traces the agent under the same run."""
         instances = _StubAgentInstances(
             result=SimpleNamespace(id="inst-1", agent_prompt_version=PROMPT_VERSION)
         )
 
         async def body(middleware):
-            prompt = await middleware.agent_prompt(
-                fallback={
-                    "system_prompt": "Code system",
-                    "user_message": "Code message",
-                }
-            )
+            prompt = await middleware.agent_prompt()
             await middleware.abefore_agent({"messages": []}, None)
             await middleware.aafter_agent({"messages": []}, None)
             instance = await middleware.ensure_initialized()
@@ -145,10 +149,11 @@ class TestMiddlewareAgentPrompt:
 
         assert len(instances.register_calls) == 1
         assert instance.id == "inst-1"
+        assert prompt.prompt_version is PROMPT_VERSION
         assert prompt.prompt_version_id == "apv-1"
         assert prompt.version_number == 4
         assert prompt.system_prompt == "Stored system"
-        assert prompt.user_message == "Code message"
+        assert prompt.user_message is None
         assert [c["agent_instance_id"] for c in stub_http.agent_spans.create_calls] == [
             "inst-1"
         ]
@@ -160,24 +165,25 @@ class TestMiddlewareAgentPrompt:
         assert lookup_order.description == "Code lookup description."
 
     @pytest.mark.asyncio
-    async def test_agent_that_is_not_prompt_managed_uses_the_fallback(self):
+    async def test_agent_that_is_not_prompt_managed_has_no_stored_prompt(self):
+        """Returns no stored values and unchanged tools when not prompt_managed."""
         instances = _StubAgentInstances(
             result=SimpleNamespace(id="inst-1", agent_prompt_version=None)
         )
 
         async def body(middleware):
-            return await middleware.agent_prompt(
-                fallback={"system_prompt": "Code system"}
-            )
+            return await middleware.agent_prompt()
 
         prompt, _ = await _run(instances, body)
 
-        assert prompt.prompt_version_id is None
-        assert prompt.system_prompt == "Code system"
+        assert prompt.prompt_version is None
+        assert prompt.system_prompt is None
+        assert prompt.user_message is None
         assert prompt.tools([lookup_order]) == [lookup_order]
 
     @pytest.mark.asyncio
     async def test_missing_prompt_version_raises(self):
+        """Raises AgentPromptVersionMissingError for a missing prompt version."""
         instances = _StubAgentInstances(
             error=PrefactorValidationError(
                 "The agent is prompt_managed but has no prompt version in this "
@@ -189,28 +195,80 @@ class TestMiddlewareAgentPrompt:
         )
 
         async def body(middleware):
-            return await middleware.agent_prompt(
-                fallback={"system_prompt": "Code system"}
-            )
+            return await middleware.agent_prompt()
 
         with pytest.raises(AgentPromptVersionMissingError):
             await _run(instances, body)
 
     @pytest.mark.asyncio
-    async def test_other_register_failures_use_the_fallback(self, caplog):
+    async def test_other_register_failures_raise(self):
+        """Raises any other register failure rather than returning a prompt."""
+        error = PrefactorApiError("Server error", "internal_error", 503)
+        instances = _StubAgentInstances(error=error)
+
+        async def body(middleware):
+            with pytest.raises(PrefactorApiError) as raised:
+                await middleware.agent_prompt()
+            return raised.value, middleware._instance
+
+        (raised, instance), _ = await _run(instances, body)
+
+        assert raised is error
+        assert instance is None
+
+    @pytest.mark.asyncio
+    async def test_network_failures_raise(self):
+        """Raises when Prefactor can't be reached."""
+        error = ConnectionError("Prefactor is unreachable")
+        instances = _StubAgentInstances(error=error)
+
+        async def body(middleware):
+            return await middleware.agent_prompt()
+
+        with pytest.raises(ConnectionError):
+            await _run(instances, body)
+
+    @pytest.mark.asyncio
+    async def test_failed_start_does_not_keep_the_run(self):
+        """Doesn't keep a run that failed to start for a later call to reuse."""
         instances = _StubAgentInstances(
-            error=PrefactorApiError("Server error", "internal_error", 503)
+            result=SimpleNamespace(id="inst-1", agent_prompt_version=PROMPT_VERSION)
         )
 
         async def body(middleware):
-            return await middleware.agent_prompt(
-                fallback={"system_prompt": "Code system"}
+            with (
+                patch.object(
+                    AgentInstanceHandle,
+                    "start",
+                    side_effect=RuntimeError("queue closed"),
+                ),
+                pytest.raises(RuntimeError),
+            ):
+                await middleware.agent_prompt()
+            return middleware._instance
+
+        instance, _ = await _run(instances, body)
+
+        assert instance is None
+
+    @pytest.mark.asyncio
+    async def test_raises_after_close(self):
+        """Raises when called after the middleware is closed."""
+        instances = _StubAgentInstances(
+            result=SimpleNamespace(id="inst-1", agent_prompt_version=PROMPT_VERSION)
+        )
+        stub_http = _StubHttpClient(instances)
+
+        with patch("prefactor_core.client.PrefactorHttpClient", return_value=stub_http):
+            middleware = PrefactorMiddleware.from_config(
+                api_url="https://api.test.com",
+                api_token="token",
+                agent_id="agent-1",
             )
+            await middleware.agent_prompt()
+            await middleware.close()
 
-        with caplog.at_level(logging.WARNING, logger="prefactor_langchain"):
-            prompt, _ = await _run(instances, body)
+            with pytest.raises(ValueError, match="closed"):
+                await middleware.agent_prompt()
 
-        assert prompt.prompt_version_id is None
-        assert prompt.system_prompt == "Code system"
-        assert "using the fallback" in caplog.text
-        assert prompt.tools([lookup_order]) == [lookup_order]
+        assert len(instances.register_calls) == 1

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from ..operations import Operation, OperationType
-from ..prompt import AgentPrompt, AgentPromptFallback, ToolDescriptionApplier
+from ..prompt import AgentPrompt, ToolDescriptionApplier
 from ..utils import generate_idempotency_key
 
 if TYPE_CHECKING:
@@ -314,27 +314,25 @@ class AgentInstanceHandle:
 
     def agent_prompt(
         self,
-        fallback: AgentPromptFallback | None = None,
         *,
         tool_applier: ToolDescriptionApplier | None = None,
     ) -> AgentPrompt:
-        """Return the prompts and tool descriptions this instance runs with.
+        """Return the prompts and tool descriptions stored for this instance.
 
-        Stored values from the instance's prompt version win. The prompts in
-        ``fallback`` fill anything the prompt version doesn't have, and all
-        of it when the agent is not prompt_managed.
+        Values are exactly as stored in the instance's prompt version, and
+        are None or empty when it doesn't have them or the agent is not
+        prompt_managed. Fill those with your own values, for example
+        ``prompt.system_prompt or MY_PROMPT``.
 
         Args:
-            fallback: Prompts in the agent's code.
             tool_applier: Integration-specific function used by
                 :meth:`AgentPrompt.tools`. Integrations set this.
 
         Returns:
-            The prompts to run with.
+            The stored prompts and tool descriptions.
         """
         return AgentPrompt.from_prompt_version(
             self._prompt_version,
-            fallback,
             tool_applier=tool_applier,
         )
 

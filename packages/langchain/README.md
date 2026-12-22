@@ -90,33 +90,47 @@ call. It registers the run, and the middleware then traces the agent under
 that run.
 
 ```python
-from prefactor_core import AgentPromptVersionMissingError
-
-prompt = await middleware.agent_prompt(
-    fallback={"system_prompt": "You are a support agent."}
-)
+prompt = await middleware.agent_prompt()
 
 agent = create_agent(
     model="openai:gpt-4o",
     tools=prompt.tools([lookup_order, send_email]),
-    system_prompt=prompt.system_prompt,
+    system_prompt=prompt.system_prompt or SYSTEM_PROMPT,
     middleware=[middleware],
 )
 result = await agent.ainvoke({"messages": [...]})
 ```
 
-- Stored values win. The `fallback` prompts fill anything the prompt version
-  doesn't have, and all of it when the agent isn't `prompt_managed`.
+- `prompt.system_prompt` and `prompt.user_message` are the stored values as
+  they are. Either may be `None`, and both are when the agent isn't
+  `prompt_managed`, so give your own value for that case.
 - `prompt.tools(tools)` returns copies of LangChain tools with the stored tool
   descriptions and top-level parameter descriptions applied, matched by name.
-  Each tool keeps its own args schema and validation. Tools without a stored
-  description keep the description in code. `apply_tool_descriptions(tools,
-  prompt.tool_descriptions)` does the same.
-- `prompt.prompt_version_id` and `prompt.version_number` say which prompt
-  version is in use, or are `None` when only the prompts in code are used.
-- If the agent is `prompt_managed` but its environment has no prompt version,
-  `agent_prompt()` raises `AgentPromptVersionMissingError`. If Prefactor can't
-  be reached, it logs a warning and returns the fallback.
+  Each tool keeps its own args schema and validation. Tools and parameters
+  without a stored description keep the description in code, so the tools
+  come back unchanged when the agent isn't `prompt_managed`.
+  `apply_tool_descriptions(tools, prompt.tool_descriptions)` does the same.
+- `prompt.prompt_version` says which prompt version is in use, or is `None`
+  when the agent isn't `prompt_managed`.
+
+If the agent is `prompt_managed` but its environment has no prompt version,
+`agent_prompt()` raises `AgentPromptVersionMissingError`. Any other failure,
+such as Prefactor being unreachable or the middleware being closed, is raised
+as it is. The SDK has no built-in fallback prompt.
+
+We recommend that if `agent_prompt()` raises, you don't run the agent, because
+it doesn't have its current prompt. If you choose to run it anyway, catch the
+error and use your own prompt:
+
+```python
+try:
+    prompt = await middleware.agent_prompt()
+    system_prompt = prompt.system_prompt or SYSTEM_PROMPT
+    tools = prompt.tools(tools)
+except Exception:
+    logger.exception("Running without the stored prompt")
+    system_prompt = SYSTEM_PROMPT
+```
 
 ### SchemaRegistry composition
 

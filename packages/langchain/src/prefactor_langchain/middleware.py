@@ -13,8 +13,6 @@ from langchain.agents.middleware import AgentMiddleware
 from prefactor_core import (
     AgentInstanceHandle,
     AgentPrompt,
-    AgentPromptFallback,
-    AgentPromptVersionMissingError,
     PrefactorCoreClient,
     PrefactorCoreConfig,
     PrefactorTelemetryFailureError,
@@ -452,7 +450,7 @@ class PrefactorMiddleware(AgentMiddleware):
         # Create agent instance.  agent_version fields are immutable once
         # stored by the API, so both name and external_identifier must be
         # derived deterministically from the schema content.
-        self._instance = await self._client.create_agent_instance(
+        instance = await self._client.create_agent_instance(
             agent_id=self._agent_id,
             agent_version={
                 "name": agent_version_name,
@@ -463,8 +461,11 @@ class PrefactorMiddleware(AgentMiddleware):
             environment_id=self._environment_id,
         )
 
+        # Keep the instance only once it has started, so a failed start
+        # doesn't leave a half-set instance for later calls to reuse.
+        await instance.start()
+        self._instance = instance
         self._owns_instance = True
-        await self._instance.start()
         if (
             self._client is not None
             and hasattr(self._client, "_termination_monitor")
@@ -480,60 +481,45 @@ class PrefactorMiddleware(AgentMiddleware):
         """Initialize the middleware and return the agent instance handle."""
         return await self._ensure_initialized()
 
-    async def agent_prompt(
-        self, fallback: AgentPromptFallback | None = None
-    ) -> AgentPrompt:
-        """Register this run and return the prompts it should run with.
+    async def agent_prompt(self) -> AgentPrompt:
+        """Register this run and return the prompt stored for it.
 
         Call this at the start of each run, before the agent's first model
         call. It registers the run with Prefactor, and the middleware's hooks
         then use that run rather than registering another.
 
         When the agent is prompt_managed, Prefactor returns the prompt version
-        the run must use, and its values win. The prompts in ``fallback`` fill
-        anything the prompt version doesn't have, and all of it when the agent
-        is not prompt_managed or Prefactor can't be reached. Use
-        ``agent_prompt.tools(tools)`` to apply stored tool descriptions to
-        LangChain tools.
+        the run must use. Its values are returned as stored: any of them may
+        be None, and all of them are when the agent is not prompt_managed, so
+        use your own value in that case, for example
+        ``prompt.system_prompt or MY_PROMPT``. Use ``prompt.tools(tools)`` to
+        apply stored tool descriptions to LangChain tools.
 
-        Args:
-            fallback: Prompts in the agent's code.
+        If this raises, don't run the agent: it doesn't have its current
+        prompt. If you choose to run it anyway, catch the error and use your
+        own prompt.
 
         Returns:
-            The prompts to run with.
+            The stored prompts and tool descriptions.
 
         Raises:
             AgentPromptVersionMissingError: If the agent is prompt_managed and
                 its environment has no prompt version.
+            ValueError: If the middleware has been closed.
+            Exception: Any other error from registering the run, such as a
+                network or API error, is raised unchanged.
 
         Example:
-            prompt = await middleware.agent_prompt(
-                fallback={"system_prompt": "You are a support agent."}
-            )
+            prompt = await middleware.agent_prompt()
             agent = create_agent(
                 model,
                 tools=prompt.tools([lookup_order]),
-                system_prompt=prompt.system_prompt,
+                system_prompt=prompt.system_prompt or SYSTEM_PROMPT,
                 middleware=[middleware],
             )
         """
-        try:
-            instance = await self._ensure_initialized()
-        except AgentPromptVersionMissingError:
-            raise
-        except PrefactorTelemetryFailureError:
-            raise
-        except Exception as exc:
-            logger.warning(
-                "Could not load the agent prompt from Prefactor; using the "
-                "fallback. %s",
-                exc,
-            )
-            return AgentPrompt.from_prompt_version(
-                None, fallback, tool_applier=apply_tool_descriptions
-            )
-
-        return instance.agent_prompt(fallback, tool_applier=apply_tool_descriptions)
+        instance = await self._ensure_initialized()
+        return instance.agent_prompt(tool_applier=apply_tool_descriptions)
 
     async def close(self) -> None:
         """Close the middleware and cleanup resources.

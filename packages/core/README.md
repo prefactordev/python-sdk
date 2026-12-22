@@ -134,17 +134,23 @@ When the agent is `prompt_managed`, Prefactor returns the prompt version the
 run must use when it registers. `create_agent_instance` raises
 `AgentPromptVersionMissingError` if the agent's environment has no prompt
 version, which Prefactor reports with the error code
-`agent_prompt_version_missing`.
+`agent_prompt_version_missing`. Any other failure to register, such as a
+network error, is raised as it is.
 
 ```python
 handle.prompt_version  # -> AgentPromptVersion | None
 
-prompt = handle.agent_prompt(fallback={"system_prompt": "You are a support agent."})
-prompt.system_prompt  # stored value, or the fallback when there isn't one
-prompt.user_message
+prompt = handle.agent_prompt()
+prompt.prompt_version  # None when the agent isn't prompt_managed
+system_prompt = prompt.system_prompt or MY_SYSTEM_PROMPT  # may be None
+user_message = prompt.user_message or MY_USER_MESSAGE  # may be None
 prompt.tool_descriptions  # {tool name: ToolDescription}
-prompt.prompt_version_id  # None when only the prompts in code are in use
 ```
+
+The SDK has no built-in fallback prompt. We recommend that if registering the
+run raises, you don't run the agent, because it doesn't have its current
+prompt. If you choose to run it anyway, catch the error and use your own
+prompt.
 
 ### `SpanContext`
 

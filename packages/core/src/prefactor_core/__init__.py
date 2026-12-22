@@ -25,7 +25,6 @@ from .models import AgentInstance, Span
 from .operations import Operation, OperationType
 from .prompt import (
     AgentPrompt,
-    AgentPromptFallback,
     ToolDescription,
     ToolDescriptionApplier,
 )
@@ -60,7 +59,6 @@ __all__ = [
     "AgentPromptVersionMissingError",
     # Prompts
     "AgentPrompt",
-    "AgentPromptFallback",
     "ToolDescription",
     "ToolDescriptionApplier",
     # Models

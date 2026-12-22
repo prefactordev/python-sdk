@@ -50,6 +50,8 @@ def _make_config() -> PrefactorCoreConfig:
 
 
 class _StubAgentInstances:
+    """Stand-in for the HTTP agent_instances endpoint."""
+
     def __init__(self, result=None, error: Exception | None = None) -> None:
         self.result = result
         self.error = error
@@ -69,6 +71,8 @@ class _StubAgentInstances:
 
 
 class _StubHttpClient:
+    """Stand-in for PrefactorHttpClient."""
+
     def __init__(self, agent_instances: _StubAgentInstances) -> None:
         self.agent_instances = agent_instances
 
@@ -94,7 +98,10 @@ async def _create_instance(agent_instances: _StubAgentInstances):
 
 
 class TestAgentPrompt:
-    def test_stored_values_win_over_the_fallback(self):
+    """Tests for AgentPrompt built from a stored prompt version."""
+
+    def test_exposes_the_stored_values(self):
+        """Exposes the prompt version, prompts and tool descriptions as stored."""
         version = _prompt_version(
             {
                 "system_prompt": "Stored system",
@@ -112,11 +119,9 @@ class TestAgentPrompt:
             }
         )
 
-        prompt = AgentPrompt.from_prompt_version(
-            version,
-            {"system_prompt": "Code system", "user_message": "Code message"},
-        )
+        prompt = AgentPrompt.from_prompt_version(version)
 
+        assert prompt.prompt_version is version
         assert prompt.prompt_version_id == "apv-1"
         assert prompt.version_number == 3
         assert prompt.system_prompt == "Stored system"
@@ -127,28 +132,29 @@ class TestAgentPrompt:
             )
         }
 
-    def test_missing_stored_values_come_from_the_fallback(self):
+    def test_values_the_prompt_version_does_not_have_are_none(self):
+        """Leaves prompts the prompt version doesn't have as None."""
         version = _prompt_version({"system_prompt": "Stored system"})
 
-        prompt = AgentPrompt.from_prompt_version(
-            version,
-            {"system_prompt": "Code system", "user_message": "Code message"},
-        )
+        prompt = AgentPrompt.from_prompt_version(version)
 
         assert prompt.system_prompt == "Stored system"
-        assert prompt.user_message == "Code message"
+        assert prompt.user_message is None
         assert prompt.tool_descriptions == {}
 
-    def test_without_a_prompt_version_everything_comes_from_the_fallback(self):
-        prompt = AgentPrompt.from_prompt_version(None, {"system_prompt": "Code system"})
+    def test_without_a_prompt_version_everything_is_none(self):
+        """Has no stored values when the agent is not prompt_managed."""
+        prompt = AgentPrompt.from_prompt_version(None)
 
+        assert prompt.prompt_version is None
         assert prompt.prompt_version_id is None
         assert prompt.version_number is None
-        assert prompt.system_prompt == "Code system"
+        assert prompt.system_prompt is None
         assert prompt.user_message is None
         assert prompt.tool_descriptions == {}
 
     def test_tools_uses_the_integration_applier(self):
+        """Passes the stored tool descriptions to the integration's applier."""
         version = _prompt_version(
             {"tools": [{"name": "search", "description": "Stored"}]}
         )
@@ -164,14 +170,25 @@ class TestAgentPrompt:
         assert calls == [{"search": ToolDescription(description="Stored")}]
 
     def test_tools_without_an_applier_raises(self):
+        """Raises when the integration doesn't support stored tool descriptions."""
         prompt = AgentPrompt.from_prompt_version(None)
 
         with pytest.raises(NotImplementedError):
             prompt.tools([])
 
+    def test_there_is_no_fallback(self):
+        """Doesn't take prompts from code; callers supply their own fallback."""
+        fallback = {"system_prompt": "Code system"}
+
+        with pytest.raises(TypeError):
+            AgentPrompt.from_prompt_version(None, fallback=fallback)  # ty: ignore[unknown-argument]
+
 
 class TestPromptVersionMissingError:
+    """Tests for recognising the missing prompt version error."""
+
     def test_recognises_the_missing_prompt_version_error(self):
+        """Recognises the agent_prompt_version_missing error."""
         error = PrefactorValidationError(
             MISSING_MESSAGE, "agent_prompt_version_missing", 400, {}
         )
@@ -183,6 +200,7 @@ class TestPromptVersionMissingError:
         assert MISSING_MESSAGE in str(missing)
 
     def test_recognises_the_code_whatever_the_message(self):
+        """Recognises the error by its code, not its message."""
         error = PrefactorValidationError(
             "Some new wording", "agent_prompt_version_missing", 400, {}
         )
@@ -193,16 +211,19 @@ class TestPromptVersionMissingError:
         assert "Some new wording" in str(missing)
 
     def test_ignores_invalid_value_with_the_missing_prompt_version_message(self):
+        """Ignores another code even with the same message."""
         error = PrefactorValidationError(MISSING_MESSAGE, "invalid_value", 400, {})
 
         assert prompt_version_missing_error(error) is None
 
     def test_ignores_other_invalid_value_errors(self):
+        """Ignores other validation errors."""
         error = PrefactorValidationError("Bad agent_id", "invalid_value", 400, {})
 
         assert prompt_version_missing_error(error) is None
 
     def test_ignores_other_errors(self):
+        """Ignores errors that aren't Prefactor API errors or have other codes."""
         assert prompt_version_missing_error(RuntimeError("prompt")) is None
         assert (
             prompt_version_missing_error(
@@ -213,8 +234,11 @@ class TestPromptVersionMissingError:
 
 
 class TestCreateAgentInstancePromptVersion:
+    """Tests for the prompt version on a created agent instance."""
+
     @pytest.mark.asyncio
     async def test_handle_carries_the_prompt_version(self):
+        """Keeps the prompt version Prefactor returned on the handle."""
         version = _prompt_version({"system_prompt": "Stored system"})
         instances = _StubAgentInstances(
             result=SimpleNamespace(id="inst-1", agent_prompt_version=version)
@@ -224,12 +248,14 @@ class TestCreateAgentInstancePromptVersion:
 
         assert handle.id == "inst-1"
         assert handle.prompt_version is version
-        prompt = handle.agent_prompt({"system_prompt": "Code system"})
-        assert prompt.prompt_version_id == "apv-1"
+        prompt = handle.agent_prompt()
+        assert prompt.prompt_version is version
         assert prompt.system_prompt == "Stored system"
+        assert prompt.user_message is None
 
     @pytest.mark.asyncio
     async def test_agent_that_is_not_prompt_managed_has_no_prompt_version(self):
+        """Has no prompt version or stored prompts when not prompt_managed."""
         instances = _StubAgentInstances(
             result=SimpleNamespace(id="inst-1", agent_prompt_version=None)
         )
@@ -237,12 +263,13 @@ class TestCreateAgentInstancePromptVersion:
         handle = await _create_instance(instances)
 
         assert handle.prompt_version is None
-        prompt = handle.agent_prompt({"system_prompt": "Code system"})
-        assert prompt.prompt_version_id is None
-        assert prompt.system_prompt == "Code system"
+        prompt = handle.agent_prompt()
+        assert prompt.prompt_version is None
+        assert prompt.system_prompt is None
 
     @pytest.mark.asyncio
     async def test_missing_prompt_version_raises_a_clear_error(self):
+        """Raises AgentPromptVersionMissingError for a missing prompt version."""
         error = PrefactorValidationError(
             MISSING_MESSAGE, "agent_prompt_version_missing", 400, {}
         )
@@ -255,6 +282,7 @@ class TestCreateAgentInstancePromptVersion:
 
     @pytest.mark.asyncio
     async def test_other_register_errors_are_raised_unchanged(self):
+        """Raises other register errors as they are."""
         error = PrefactorApiError("Server error", "internal_error", 500)
         instances = _StubAgentInstances(error=error)
 

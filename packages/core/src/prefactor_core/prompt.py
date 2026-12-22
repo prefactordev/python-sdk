@@ -1,16 +1,19 @@
 """Prompts and tool descriptions stored in Prefactor for an agent run.
 
 When an agent is prompt_managed, Prefactor returns the prompt version a run
-must use when the run registers. :class:`AgentPrompt` combines that prompt
-version with the prompts in the agent's code, which fill anything the prompt
-version doesn't have.
+must use when the run registers. :class:`AgentPrompt` exposes that prompt
+version's values as they are stored.
+
+The SDK has no built-in fallback. If Prefactor can't give a run its prompt,
+the run should not go ahead. A caller who chooses to run anyway catches the
+error and supplies its own prompt.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, TypedDict, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from prefactor_http.exceptions import PrefactorApiError
 
@@ -23,21 +26,6 @@ ToolsT = TypeVar("ToolsT")
 
 PROMPT_VERSION_MISSING_CODE = "agent_prompt_version_missing"
 """Error code Prefactor returns when a prompt_managed agent has no prompt version."""
-
-
-class AgentPromptFallback(TypedDict, total=False):
-    """Prompts in the agent's code.
-
-    They are used when the agent is not prompt_managed, when its prompt
-    version doesn't have them, or when Prefactor can't be reached.
-
-    Attributes:
-        system_prompt: System prompt in code.
-        user_message: First user message in code.
-    """
-
-    system_prompt: str | None
-    user_message: str | None
 
 
 @dataclass(frozen=True)
@@ -60,25 +48,22 @@ ToolDescriptionApplier = Callable[[Any, Mapping[str, ToolDescription]], Any]
 
 @dataclass(frozen=True)
 class AgentPrompt:
-    """The prompts and tool descriptions an agent runs with.
+    """The prompts and tool descriptions stored for an agent run.
 
-    Stored values come from the prompt version Prefactor gave the run. The
-    prompts from code fill anything the prompt version doesn't have.
+    Values are exactly as stored in the prompt version Prefactor gave the
+    run. Any of them may be None or empty, either because the prompt version
+    doesn't have it or because the agent is not prompt_managed. Use your own
+    value in that case, for example ``prompt.system_prompt or MY_PROMPT``.
 
     Attributes:
-        prompt_version_id: ID of the stored prompt version, or None when only
-            the prompts in code are in use.
-        version_number: Number of the stored prompt version, or None when only
-            the prompts in code are in use.
-        system_prompt: System prompt to run with, or None when neither
-            Prefactor nor the code has one.
-        user_message: First user message to run with, or None when neither
-            Prefactor nor the code has one.
+        prompt_version: The prompt version Prefactor returned when it
+            registered the run, or None when the agent is not prompt_managed.
+        system_prompt: Stored system prompt, or None.
+        user_message: Stored first user message, or None.
         tool_descriptions: Stored tool descriptions, keyed by tool name.
     """
 
-    prompt_version_id: str | None
-    version_number: int | None
+    prompt_version: AgentPromptVersion | None
     system_prompt: str | None
     user_message: str | None
     tool_descriptions: Mapping[str, ToolDescription]
@@ -86,31 +71,37 @@ class AgentPrompt:
         default=None, repr=False, compare=False
     )
 
+    @property
+    def prompt_version_id(self) -> str | None:
+        """ID of the stored prompt version, or None when there isn't one."""
+        return self.prompt_version.id if self.prompt_version is not None else None
+
+    @property
+    def version_number(self) -> int | None:
+        """Number of the stored prompt version, or None when there isn't one."""
+        if self.prompt_version is None:
+            return None
+        return self.prompt_version.version_number
+
     @classmethod
     def from_prompt_version(
         cls,
         prompt_version: AgentPromptVersion | None,
-        fallback: AgentPromptFallback | None = None,
         tool_applier: ToolDescriptionApplier | None = None,
     ) -> AgentPrompt:
-        """Combine a stored prompt version with the prompts in code.
+        """Build the prompt for a run from its stored prompt version.
 
         Args:
             prompt_version: The prompt version Prefactor returned when it
                 registered the run, or None when the agent is not
                 prompt_managed.
-            fallback: Prompts in code, used for anything the prompt version
-                doesn't have.
             tool_applier: Integration-specific function that applies stored
                 tool descriptions to tool objects. Used by :meth:`tools`.
 
         Returns:
-            The prompts to run with.
+            The stored prompts and tool descriptions.
         """
-        fallback = fallback or {}
         content = prompt_version.content if prompt_version is not None else None
-        system_prompt = content.system_prompt if content is not None else None
-        user_message = content.user_message if content is not None else None
 
         tool_descriptions: dict[str, ToolDescription] = {}
         for tool in content.tools if content is not None else []:
@@ -124,22 +115,9 @@ class AgentPrompt:
             )
 
         return cls(
-            prompt_version_id=(
-                prompt_version.id if prompt_version is not None else None
-            ),
-            version_number=(
-                prompt_version.version_number if prompt_version is not None else None
-            ),
-            system_prompt=(
-                system_prompt
-                if system_prompt is not None
-                else fallback.get("system_prompt")
-            ),
-            user_message=(
-                user_message
-                if user_message is not None
-                else fallback.get("user_message")
-            ),
+            prompt_version=prompt_version,
+            system_prompt=content.system_prompt if content is not None else None,
+            user_message=content.user_message if content is not None else None,
             tool_descriptions=tool_descriptions,
             _tool_applier=tool_applier,
         )
@@ -148,7 +126,8 @@ class AgentPrompt:
         """Return copies of ``tools`` with the stored descriptions applied.
 
         Tools are matched by name and parameters by top-level name. Anything
-        without a stored description keeps the description in code. The
+        without a stored description keeps the description in code, so when
+        the agent is not prompt_managed the tools come back unchanged. The
         tools passed in are not changed.
 
         Args:
@@ -197,7 +176,6 @@ def prompt_version_missing_error(
 __all__ = [
     "PROMPT_VERSION_MISSING_CODE",
     "AgentPrompt",
-    "AgentPromptFallback",
     "ToolDescription",
     "ToolDescriptionApplier",
     "prompt_version_missing_error",
