@@ -466,8 +466,13 @@ class PrefactorMiddleware(AgentMiddleware):
         )
 
         # Keep the instance only once it has started, so a failed start
-        # doesn't leave a half-set instance for later calls to reuse.
-        await instance.start()
+        # doesn't leave a half-set instance for later calls to reuse. The run
+        # is registered by then, so finish it rather than leave it open.
+        try:
+            await instance.start()
+        except BaseException:
+            await self._finish_unstarted_instance(instance)
+            raise
         self._instance = instance
         self._owns_instance = True
         if (
@@ -480,6 +485,21 @@ class PrefactorMiddleware(AgentMiddleware):
             )
         logger.debug("Initialized agent instance %s", self._instance.id)
         return self._instance
+
+    async def _finish_unstarted_instance(self, instance: AgentInstanceHandle) -> None:
+        """Finish a run that registered but failed to start, as far as possible.
+
+        Finishing also clears the client's current instance. A failure here
+        is logged, so the caller can raise the error from the failed start.
+        """
+        try:
+            await instance.finish("failed")
+        except Exception:
+            logger.warning(
+                "Could not finish agent instance %s after it failed to start",
+                instance.id,
+                exc_info=True,
+            )
 
     async def ensure_initialized(self) -> AgentInstanceHandle:
         """Initialize the middleware and return the agent instance handle."""

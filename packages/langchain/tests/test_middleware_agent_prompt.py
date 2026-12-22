@@ -56,6 +56,7 @@ class _StubAgentInstances:
         self.error = error
         self.register_calls: list[dict] = []
         self.start_calls: list[dict] = []
+        self.finish_calls: list[dict] = []
 
     async def register(self, **kwargs):
         self.register_calls.append(kwargs)
@@ -68,6 +69,7 @@ class _StubAgentInstances:
         return SimpleNamespace(id=kwargs["agent_instance_id"])
 
     async def finish(self, **kwargs):
+        self.finish_calls.append(kwargs)
         return SimpleNamespace(id=kwargs["agent_instance_id"])
 
     async def get(self, *args, **kwargs):
@@ -261,6 +263,55 @@ class TestMiddlewareAgentPrompt:
         instance, _ = await _run(instances, body)
 
         assert instance is None
+
+    @pytest.mark.asyncio
+    async def test_failed_start_finishes_the_registered_run(self):
+        """Finishes a run that registered but failed to start."""
+        instances = _StubAgentInstances(
+            result=SimpleNamespace(id="inst-1", agent_prompt_version=PROMPT_VERSION)
+        )
+        error = RuntimeError("start failed")
+
+        async def body(middleware):
+            with (
+                patch.object(AgentInstanceHandle, "start", side_effect=error),
+                pytest.raises(AgentPromptLoadError) as raised,
+            ):
+                await middleware.agent_prompt()
+            return raised.value, middleware._client._current_instance_id
+
+        (raised, current_instance_id), _ = await _run(instances, body)
+
+        assert raised.cause is error
+        assert current_instance_id is None
+        assert [
+            (c["agent_instance_id"], c["status"]) for c in instances.finish_calls
+        ] == [("inst-1", "failed")]
+
+    @pytest.mark.asyncio
+    async def test_failed_finish_after_a_failed_start_keeps_the_start_error(self):
+        """Raises the start error when finishing the failed run also fails."""
+        instances = _StubAgentInstances(
+            result=SimpleNamespace(id="inst-1", agent_prompt_version=PROMPT_VERSION)
+        )
+        error = RuntimeError("start failed")
+
+        async def body(middleware):
+            with (
+                patch.object(AgentInstanceHandle, "start", side_effect=error),
+                patch.object(
+                    AgentInstanceHandle,
+                    "finish",
+                    side_effect=RuntimeError("finish failed"),
+                ),
+                pytest.raises(AgentPromptLoadError) as raised,
+            ):
+                await middleware.agent_prompt()
+            return raised.value
+
+        raised, _ = await _run(instances, body)
+
+        assert raised.cause is error
 
     @pytest.mark.asyncio
     async def test_raises_after_close_with_a_client(self):
