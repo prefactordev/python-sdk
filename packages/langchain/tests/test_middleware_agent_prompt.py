@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import patch
 
 import pytest
@@ -118,12 +119,18 @@ def _config() -> PrefactorCoreConfig:
     )
 
 
-async def _run(agent_instances: _StubAgentInstances, body):
+async def _run(
+    agent_instances: _StubAgentInstances,
+    body,
+    execution_mode: Literal["remote", "prompt_managed"] = "prompt_managed",
+):
     stub_http = _StubHttpClient(agent_instances)
     with patch("prefactor_core.client.PrefactorHttpClient", return_value=stub_http):
         client = PrefactorCoreClient(_config())
         await client.initialize()
-        middleware = PrefactorMiddleware(client=client, agent_id="agent-1")
+        middleware = PrefactorMiddleware(
+            client=client, agent_id="agent-1", execution_mode=execution_mode
+        )
         try:
             return await body(middleware), stub_http
         finally:
@@ -168,6 +175,68 @@ class TestMiddlewareAgentPrompt:
         assert lookup_order.description == "Code lookup description."
 
     @pytest.mark.asyncio
+    async def test_registers_with_the_configured_execution_mode(self):
+        """Sends the configured execution_mode on the agent version."""
+        instances = _StubAgentInstances(
+            result=SimpleNamespace(id="inst-1", agent_prompt_version=PROMPT_VERSION)
+        )
+
+        async def body(middleware):
+            return await middleware.agent_prompt()
+
+        await _run(instances, body)
+
+        [call] = instances.register_calls
+        assert call["agent_version"]["execution_mode"] == "prompt_managed"
+
+    @pytest.mark.asyncio
+    async def test_registers_as_remote_by_default(self):
+        """Sends execution_mode "remote" when the middleware doesn't set one."""
+        instances = _StubAgentInstances(
+            result=SimpleNamespace(id="inst-1", agent_prompt_version=None)
+        )
+        stub_http = _StubHttpClient(instances)
+
+        with patch("prefactor_core.client.PrefactorHttpClient", return_value=stub_http):
+            client = PrefactorCoreClient(_config())
+            await client.initialize()
+            middleware = PrefactorMiddleware(client=client, agent_id="agent-1")
+            try:
+                prompt = await middleware.agent_prompt()
+            finally:
+                await middleware.close()
+                await client.close()
+
+        [call] = instances.register_calls
+        assert call["agent_version"]["execution_mode"] == "remote"
+        assert prompt.prompt_version is None
+        assert prompt.tools([lookup_order]) == [lookup_order]
+
+    @pytest.mark.asyncio
+    async def test_from_config_registers_with_the_configured_execution_mode(self):
+        """from_config() sends the configured execution_mode."""
+        instances = _StubAgentInstances(
+            result=SimpleNamespace(id="inst-1", agent_prompt_version=PROMPT_VERSION)
+        )
+        stub_http = _StubHttpClient(instances)
+
+        with patch("prefactor_core.client.PrefactorHttpClient", return_value=stub_http):
+            middleware = PrefactorMiddleware.from_config(
+                api_url="https://api.test.com",
+                api_token="token",
+                agent_id="agent-1",
+                execution_mode="prompt_managed",
+            )
+            try:
+                prompt = await middleware.agent_prompt()
+            finally:
+                await middleware.close()
+
+        [call] = instances.register_calls
+        assert call["agent_version"]["execution_mode"] == "prompt_managed"
+        assert prompt.prompt_version is PROMPT_VERSION
+
+    @pytest.mark.asyncio
     async def test_agent_that_is_not_prompt_managed_has_no_stored_prompt(self):
         """Returns no stored values and unchanged tools when not prompt_managed."""
         instances = _StubAgentInstances(
@@ -177,7 +246,7 @@ class TestMiddlewareAgentPrompt:
         async def body(middleware):
             return await middleware.agent_prompt()
 
-        prompt, _ = await _run(instances, body)
+        prompt, _ = await _run(instances, body, execution_mode="remote")
 
         assert prompt.prompt_version is None
         assert prompt.system_prompt is None

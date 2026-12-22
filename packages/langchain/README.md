@@ -83,13 +83,25 @@ await client.close()
 
 ### Stored prompts and tool descriptions
 
-When an agent's prompts are managed in Prefactor (its execution mode is
-`prompt_managed`), each run must use the prompt version Prefactor gives it.
+To run an agent with the prompt stored in Prefactor, create the middleware
+with `execution_mode="prompt_managed"`. Each run then registers as
+`prompt_managed` and must use the prompt version Prefactor gives it. The
+default, `"remote"`, is for agents whose prompt is in their own code, and
+those runs don't get a prompt version. The middleware sends this setting as
+`agent_version.execution_mode` every time it registers a run.
+
 Call `agent_prompt()` at the start of the run, before the agent's first model
 call. It registers the run, and the middleware then traces the agent under
 that run.
 
 ```python
+middleware = PrefactorMiddleware.from_config(
+    api_url="https://app.prefactorai.com",
+    api_token="your-api-token",
+    agent_id="my-agent",
+    execution_mode="prompt_managed",
+)
+
 prompt = await middleware.agent_prompt()
 
 agent = create_agent(
@@ -102,21 +114,21 @@ result = await agent.ainvoke({"messages": [...]})
 ```
 
 - `prompt.system_prompt` and `prompt.user_message` are the stored values as
-  they are. Either may be `None`, and both are when the agent isn't
+  they are. Either may be `None`, and both are when the run isn't
   `prompt_managed`, so give your own value for that case.
 - `prompt.tools(tools)` returns copies of LangChain tools with the stored tool
   descriptions and top-level parameter descriptions applied, matched by name.
   Each tool keeps its own args schema and validation. Tools and parameters
-  without a stored description keep the description in code. When the agent
+  without a stored description keep the description in code. When the run
   isn't `prompt_managed`, it returns `tools` as they are.
   `apply_tool_descriptions(tools, prompt.tool_descriptions)` does the same.
 - `prompt.prompt_version` says which prompt version is in use, or is `None`
-  when the agent isn't `prompt_managed`.
+  when the run isn't `prompt_managed`.
 
 If `agent_prompt()` can't load the prompt from Prefactor, it raises
 `AgentPromptLoadError` (from `prefactor_core`), with the underlying error, such
 as a network, timeout, authentication or server error, as its `cause`. If the
-agent is `prompt_managed` but its environment has no prompt version, it raises
+run is `prompt_managed` but the environment has no prompt version, it raises
 `AgentPromptVersionMissingError`, which is a subclass of
 `AgentPromptLoadError`. Calling `agent_prompt()` after `close()` raises
 `ValueError`. The SDK has no built-in fallback prompt.

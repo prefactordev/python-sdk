@@ -23,6 +23,7 @@ from prefactor_core import (
     warn_missing_adaptor_config,
 )
 from prefactor_http.config import HttpClientConfig
+from prefactor_http.models.types import ExecutionMode
 
 if TYPE_CHECKING:
     pass
@@ -183,6 +184,7 @@ class PrefactorMiddleware(AgentMiddleware):
         instance: AgentInstanceHandle | None = None,
         tool_schemas: Mapping[str, LangChainToolSchemaConfig | Mapping[str, Any]]
         | None = None,
+        execution_mode: ExecutionMode = "remote",
     ):
         """Initialize the middleware with a pre-configured client or instance.
 
@@ -199,6 +201,13 @@ class PrefactorMiddleware(AgentMiddleware):
                 When provided, the caller is responsible for the instance
                 lifecycle (``start()`` / ``finish()``). ``client`` must be
                 ``None`` when this is set.
+            tool_schemas: Optional per-tool schema configuration for
+                tool-specific span types.
+            execution_mode: How the agent version runs, sent when the
+                middleware registers a run. Use ``"prompt_managed"`` when the
+                agent uses the prompt version from :meth:`agent_prompt`, and
+                ``"remote"`` (the default) when its prompt is in your code.
+                Ignored when ``instance`` is provided.
 
         Raises:
             ValueError: If neither or both of ``client`` and ``instance`` are
@@ -212,6 +221,7 @@ class PrefactorMiddleware(AgentMiddleware):
             self._client = None
             self._agent_id = agent_id
             self._agent_name = agent_name
+            self._execution_mode: ExecutionMode = execution_mode
             self._environment_id: str | None = None
             self._instance = instance
             self._owns_instance = False
@@ -249,6 +259,7 @@ class PrefactorMiddleware(AgentMiddleware):
         self._client = client
         self._agent_id = agent_id
         self._agent_name = agent_name
+        self._execution_mode = execution_mode
         self._environment_id = None
 
         self._instance: AgentInstanceHandle | None = None
@@ -313,6 +324,7 @@ class PrefactorMiddleware(AgentMiddleware):
         include_langchain_schemas: bool = True,
         tool_schemas: Mapping[str, LangChainToolSchemaConfig | Mapping[str, Any]]
         | None = None,
+        execution_mode: ExecutionMode = "remote",
     ) -> "PrefactorMiddleware":
         """Factory method to create middleware from configuration.
 
@@ -330,6 +342,10 @@ class PrefactorMiddleware(AgentMiddleware):
                 automatically register LangChain-specific schemas.
             tool_schemas: Optional per-tool schema configuration for tool-specific
                 span types.
+            execution_mode: How the agent version runs, sent when the
+                middleware registers a run. Use ``"prompt_managed"`` when the
+                agent uses the prompt version from :meth:`agent_prompt`, and
+                ``"remote"`` (the default) when its prompt is in your code.
 
         Returns:
             A configured PrefactorMiddleware instance with lazy initialization.
@@ -369,6 +385,7 @@ class PrefactorMiddleware(AgentMiddleware):
         middleware._client = client
         middleware._agent_id = agent_id
         middleware._agent_name = agent_name
+        middleware._execution_mode = execution_mode
         middleware._environment_id = environment_id
         middleware._instance = None
         middleware._owns_instance = True
@@ -463,6 +480,7 @@ class PrefactorMiddleware(AgentMiddleware):
             agent_schema_version=None,  # Will use registry if available
             external_schema_version_id=schema_version_id,
             environment_id=self._environment_id,
+            execution_mode=self._execution_mode,
         )
 
         # Keep the instance only once it has started, so a failed start
@@ -512,12 +530,14 @@ class PrefactorMiddleware(AgentMiddleware):
         call. It registers the run with Prefactor, and the middleware's hooks
         then use that run rather than registering another.
 
-        When the agent is prompt_managed, Prefactor returns the prompt version
-        the run must use. Its values are returned as stored: any of them may
-        be None, and all of them are when the agent is not prompt_managed, so
-        use your own value in that case, for example
-        ``prompt.system_prompt or MY_PROMPT``. Use ``prompt.tools(tools)`` to
-        apply stored tool descriptions to LangChain tools.
+        When the middleware's execution_mode is "prompt_managed", Prefactor
+        returns the prompt version the run must use. Its values are returned
+        as stored: any of them may be None, and all of them are when the
+        execution_mode is "remote", so use your own value in that case, for
+        example ``prompt.system_prompt or MY_PROMPT``. Use
+        ``prompt.tools(tools)`` to apply stored tool descriptions to LangChain
+        tools. With a given ``instance``, the prompt is the one that instance
+        registered with.
 
         If this raises, don't run the agent: it doesn't have its current
         prompt. If you choose to run it anyway, catch the error and use your
@@ -527,8 +547,8 @@ class PrefactorMiddleware(AgentMiddleware):
             The stored prompts and tool descriptions.
 
         Raises:
-            AgentPromptVersionMissingError: If the agent is prompt_managed and
-                its environment has no prompt version. It is a subclass of
+            AgentPromptVersionMissingError: If the run is prompt_managed and
+                the environment has no prompt version. It is a subclass of
                 AgentPromptLoadError.
             AgentPromptLoadError: If the prompt can't be loaded for any other
                 reason, such as a network, timeout, authentication or server
