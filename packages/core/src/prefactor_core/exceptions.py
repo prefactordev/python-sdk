@@ -98,9 +98,9 @@ class AgentPromptLoadError(PrefactorCoreError):
 class AgentPromptVersionMissingError(AgentPromptLoadError):
     """Raised when Prefactor refuses to register a run with no prompt version.
 
-    Prefactor refuses to register a run of a prompt_managed agent when the
-    agent's environment has no prompt version. Set one in Prefactor, or stop
-    managing the agent's prompts there.
+    Prefactor refuses to register a prompt_managed run when the agent's
+    environment has no prompt version. Set one in Prefactor, or register the
+    run with execution_mode "remote" and keep its prompt in your code.
 
     It is an :class:`AgentPromptLoadError`, so catching that catches this too.
 

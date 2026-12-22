@@ -342,7 +342,7 @@ class AgentInstance(BaseModel):
         quality_payloads: Map of quality schema name to evaluation payload
         quality_summaries: Map of quality schema name to rendered summary
         agent_prompt_version_id: Prompt version the instance ran with (null
-            when the agent is not prompt_managed)
+            when the run isn't prompt_managed)
     """
 
     type: Literal["agent_instance"]
@@ -371,7 +371,7 @@ class RegisteredAgentInstance(AgentInstance):
 
     Attributes:
         agent_prompt_version: Prompt version the instance must use, or None
-            when the agent is not prompt_managed
+            when the run isn't prompt_managed
     """
 
     agent_prompt_version: AgentPromptVersion | None = None

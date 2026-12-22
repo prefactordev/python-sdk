@@ -97,6 +97,7 @@ handle = await client.create_agent_instance(
     agent_schema_version=None,        # Optional: auto-generated if schema_registry is configured
     agent_id="my-agent",              # Optional for deployment-scoped tokens
     external_schema_version_id=None,  # Optional: reference an existing schema version
+    execution_mode="remote",          # Or "prompt_managed" to get the stored prompt
 ) -> AgentInstanceHandle
 ```
 
@@ -130,8 +131,21 @@ async with handle.span("agent:llm") as span:
 
 #### Stored prompts
 
-When the agent is `prompt_managed`, Prefactor returns the prompt version the
-run must use when it registers. `create_agent_instance` raises:
+To run an agent with the prompt stored in Prefactor, register the run with
+`execution_mode="prompt_managed"`. Prefactor then returns the prompt version
+the run must use. The default, `"remote"`, is for agents whose prompt is in
+their own code, and those runs don't get a prompt version.
+
+```python
+handle = await client.create_agent_instance(
+    agent_id="my-agent",
+    agent_version={"name": "My Agent", "external_identifier": "v1.0.0"},
+    execution_mode="prompt_managed",
+)
+```
+
+The SDK sends this as `agent_version["execution_mode"]` on every register.
+For a `prompt_managed` run, `create_agent_instance` raises:
 
 - `AgentPromptVersionMissingError` if the agent's environment has no prompt
   version, which Prefactor reports with the error code
@@ -149,7 +163,7 @@ prompt. The LangChain middleware's `agent_prompt()` raises
 handle.prompt_version  # -> AgentPromptVersion | None
 
 prompt = handle.agent_prompt()
-prompt.prompt_version  # None when the agent isn't prompt_managed
+prompt.prompt_version  # None when the run isn't prompt_managed
 system_prompt = prompt.system_prompt or MY_SYSTEM_PROMPT  # may be None
 user_message = prompt.user_message or MY_USER_MESSAGE  # may be None
 prompt.tool_descriptions  # {tool name: ToolDescription}

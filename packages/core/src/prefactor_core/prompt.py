@@ -1,7 +1,7 @@
 """Prompts and tool descriptions stored in Prefactor for an agent run.
 
-When an agent is prompt_managed, Prefactor returns the prompt version a run
-must use when the run registers. :class:`AgentPrompt` exposes that prompt
+When a run registers with execution_mode "prompt_managed", Prefactor returns
+the prompt version the run must use. :class:`AgentPrompt` exposes that prompt
 version's values as they are stored.
 
 The SDK has no built-in fallback. If Prefactor can't give a run its prompt,
@@ -24,7 +24,7 @@ from .exceptions import AgentPromptLoadError, AgentPromptVersionMissingError
 ToolsT = TypeVar("ToolsT")
 
 PROMPT_VERSION_MISSING_CODE = "agent_prompt_version_missing"
-"""Error code Prefactor returns when a prompt_managed agent has no prompt version."""
+"""Error code Prefactor returns when a prompt_managed run has no prompt version."""
 
 
 @dataclass(frozen=True)
@@ -51,12 +51,12 @@ class AgentPrompt:
 
     Values are exactly as stored in the prompt version Prefactor gave the
     run. Any of them may be None or empty, either because the prompt version
-    doesn't have it or because the agent is not prompt_managed. Use your own
-    value in that case, for example ``prompt.system_prompt or MY_PROMPT``.
+    doesn't have it or because the run didn't register as prompt_managed. Use
+    your own value in that case, for example ``prompt.system_prompt or MY_PROMPT``.
 
     Attributes:
         prompt_version: The prompt version Prefactor returned when it
-            registered the run, or None when the agent is not prompt_managed.
+            registered the run, or None when the run isn't prompt_managed.
         system_prompt: Stored system prompt, or None.
         user_message: Stored first user message, or None.
         tool_descriptions: Stored tool descriptions, keyed by tool name.
@@ -92,7 +92,7 @@ class AgentPrompt:
 
         Args:
             prompt_version: The prompt version Prefactor returned when it
-                registered the run, or None when the agent is not
+                registered the run, or None when the run isn't
                 prompt_managed.
             tool_applier: Integration-specific function that applies stored
                 tool descriptions to tool objects. Used by :meth:`tools`.
@@ -127,7 +127,7 @@ class AgentPrompt:
         Tools are matched by name and parameters by top-level name. Anything
         without a stored description keeps the description in code. The tools
         passed in are not changed. When there is no prompt version, because
-        the agent is not prompt_managed, ``tools`` is returned as it is.
+        the run isn't prompt_managed, ``tools`` is returned as it is.
 
         Args:
             tools: Tools in the form the integration uses.
@@ -163,8 +163,8 @@ def prompt_version_missing_error(
 
     Returns:
         An :class:`AgentPromptVersionMissingError` when ``error`` is Prefactor
-        refusing to register a run of a prompt_managed agent that has no
-        prompt version in its environment, otherwise None.
+        refusing to register a prompt_managed run that has no prompt version
+        in its environment, otherwise None.
     """
     if not isinstance(error, PrefactorApiError):
         return None
@@ -183,7 +183,7 @@ def agent_prompt_load_error(error: BaseException) -> AgentPromptLoadError | None
         error: An error raised while registering an agent instance.
 
     Returns:
-        An :class:`AgentPromptVersionMissingError` when the agent is
+        An :class:`AgentPromptVersionMissingError` when the run is
         prompt_managed and has no prompt version, an
         :class:`AgentPromptLoadError` when Prefactor returned a prompt
         version that can't be read, otherwise None.

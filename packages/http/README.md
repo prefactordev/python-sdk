@@ -79,6 +79,9 @@ instance = await client.agent_instances.register(
         "name": "My Agent",
         "external_identifier": "v1.0.0",
         "description": "Optional description",
+        # Optional: "prompt_managed" to get the stored prompt version back;
+        # defaults to "remote"
+        "execution_mode": "remote",
     },
     agent_schema_version={
         "external_identifier": "schema-v1",
@@ -101,7 +104,7 @@ instance = await client.agent_instances.register(
     update_current_version=True,  # Optional: update the agent's current version
 )
 
-# For a prompt_managed agent, the prompt version the run must use; None otherwise
+# For a prompt_managed run, the prompt version it must use; None otherwise
 instance.agent_prompt_version
 
 # Register with a deployment-scoped token

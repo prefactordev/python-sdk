@@ -119,7 +119,7 @@ class AgentInstanceManager:
 
         Returns:
             The registered instance, including the prompt version it must use
-            when the agent is prompt_managed.
+            when the run registered as prompt_managed.
         """
         return await self._http.agent_instances.register(
             agent_id=agent_id,
@@ -308,7 +308,7 @@ class AgentInstanceHandle:
 
         Returns:
             The prompt version Prefactor returned when it registered the
-            instance, or None when the agent is not prompt_managed.
+            instance, or None when the run isn't prompt_managed.
         """
         return self._prompt_version
 
@@ -320,7 +320,7 @@ class AgentInstanceHandle:
         """Return the prompts and tool descriptions stored for this instance.
 
         Values are exactly as stored in the instance's prompt version, and
-        are None or empty when it doesn't have them or the agent is not
+        are None or empty when it doesn't have them or the run isn't
         prompt_managed. Fill those with your own values, for example
         ``prompt.system_prompt or MY_PROMPT``.
 
