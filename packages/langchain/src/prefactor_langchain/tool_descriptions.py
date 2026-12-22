@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import copy
 import logging
+import typing
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from langchain_core.tools import BaseTool
+from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import FILTERED_ARGS, BaseTool, create_schema_from_function
 from prefactor_core import ToolDescription
 from pydantic import BaseModel, create_model
 
@@ -53,7 +55,7 @@ def _apply(tool: BaseTool, stored: ToolDescription) -> BaseTool:
         if args_schema is None:
             # A BaseTool subclass without an args_schema has its schema
             # inferred from ``_run``; describe a copy of that schema.
-            args_schema = tool.get_input_schema()
+            args_schema = _inferred_args_schema(tool)
         if isinstance(args_schema, type) and issubclass(args_schema, BaseModel):
             update["args_schema"] = _describe_model(args_schema, stored.parameters)
         elif isinstance(args_schema, dict):
@@ -68,6 +70,44 @@ def _apply(tool: BaseTool, stored: ToolDescription) -> BaseTool:
             )
 
     return tool.model_copy(update=update) if update else tool
+
+
+def _inferred_args_schema(tool: BaseTool) -> Any:
+    """Return the schema inferred from ``_run``, without runtime-only arguments.
+
+    LangChain passes a ``RunnableConfig`` argument to ``_run`` itself, but the
+    inferred schema still lists it as required. Once that schema is the
+    tool's ``args_schema``, LangChain validates input against it before
+    passing the config, so the call would fail. Leave those arguments out.
+    ``run_manager`` and ``callbacks`` are already left out of the inferred
+    schema. Arguments marked ``InjectedToolArg`` stay in, because LangChain
+    only passes on input fields that are in the schema.
+    """
+    schema = tool.get_input_schema()
+    fields = getattr(schema, "model_fields", None)
+    if not isinstance(fields, Mapping):
+        return schema
+
+    config_args = [name for name in _runnable_config_args(tool) if name in fields]
+    if not config_args:
+        return schema
+    return create_schema_from_function(
+        tool.name,
+        tool._run,
+        filter_args=[*FILTERED_ARGS, *config_args],
+    )
+
+
+def _runnable_config_args(tool: BaseTool) -> set[str]:
+    """Names of the ``RunnableConfig`` arguments LangChain passes the tool."""
+    names: set[str] = set()
+    for method in (tool._run, tool._arun):
+        try:
+            hints = typing.get_type_hints(method)
+        except Exception:
+            continue
+        names.update(name for name, hint in hints.items() if hint is RunnableConfig)
+    return names
 
 
 def _describe_model(

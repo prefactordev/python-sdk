@@ -6,6 +6,7 @@ import logging
 from typing import Annotated
 
 import pytest
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, InjectedToolArg, StructuredTool, tool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from prefactor_core import ToolDescription
@@ -196,6 +197,31 @@ class TestApplyToolDescriptions:
         assert properties["city"]["description"] == "Stored city"
         assert patched.invoke({"city": "Paris"}) == "Paris"
         assert weather.args_schema is None
+
+    @pytest.mark.asyncio
+    async def test_inferred_schema_leaves_out_the_runnable_config(self):
+        """Keeps a config-injected tool working when its schema is inferred."""
+
+        class Weather(BaseTool):
+            name: str = "weather"
+            description: str = "Code weather description"
+
+            def _run(self, city: str, config: RunnableConfig) -> str:
+                return f"{city}:{config is not None}"
+
+        weather = Weather()
+        assert weather.args_schema is None
+
+        [patched] = apply_tool_descriptions(
+            [weather],
+            {"weather": ToolDescription(parameters={"city": "Stored city"})},
+        )
+
+        properties = _function(patched)["parameters"]["properties"]
+        assert properties["city"]["description"] == "Stored city"
+        assert "config" not in properties
+        assert patched.invoke({"city": "Paris"}) == "Paris:True"
+        assert await patched.ainvoke({"city": "Paris"}) == "Paris:True"
 
     def test_warns_when_parameter_descriptions_cannot_be_applied(self, caplog):
         """Logs a warning when a tool has no schema to describe."""
