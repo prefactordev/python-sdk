@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 from prefactor_core import (
     AgentPrompt,
+    AgentPromptLoadError,
     AgentPromptVersionMissingError,
     PrefactorCoreClient,
     ToolDescription,
@@ -15,8 +16,13 @@ from prefactor_core import (
 from prefactor_core.config import PrefactorCoreConfig, QueueConfig
 from prefactor_core.prompt import prompt_version_missing_error
 from prefactor_http.config import HttpClientConfig
-from prefactor_http.exceptions import PrefactorApiError, PrefactorValidationError
+from prefactor_http.exceptions import (
+    PrefactorApiError,
+    PrefactorResponseContractError,
+    PrefactorValidationError,
+)
 from prefactor_http.models.agent_prompt_version import AgentPromptVersion
+from pydantic import ValidationError
 
 MISSING_MESSAGE = (
     "The agent is prompt_managed but has no prompt version in this environment. "
@@ -171,10 +177,17 @@ class TestAgentPrompt:
 
     def test_tools_without_an_applier_raises(self):
         """Raises when the integration doesn't support stored tool descriptions."""
-        prompt = AgentPrompt.from_prompt_version(None)
+        prompt = AgentPrompt.from_prompt_version(_prompt_version({}))
 
         with pytest.raises(NotImplementedError):
             prompt.tools([])
+
+    def test_tools_without_a_prompt_version_returns_the_tools_unchanged(self):
+        """Returns the tools as they are when the agent is not prompt_managed."""
+        tools = ["tool"]
+        prompt = AgentPrompt.from_prompt_version(None)
+
+        assert prompt.tools(tools) is tools
 
     def test_there_is_no_fallback(self):
         """Doesn't take prompts from code; callers supply their own fallback."""
@@ -182,6 +195,30 @@ class TestAgentPrompt:
 
         with pytest.raises(TypeError):
             AgentPrompt.from_prompt_version(None, fallback=fallback)  # ty: ignore[unknown-argument]
+
+
+class TestAgentPromptLoadError:
+    """Tests for the errors raised when the prompt can't be loaded."""
+
+    def test_keeps_the_cause(self):
+        """Keeps the underlying error as its cause."""
+        cause = ConnectionError("unreachable")
+
+        error = AgentPromptLoadError("Could not load", cause=cause)
+
+        assert error.cause is cause
+        assert str(error) == "Could not load"
+
+    def test_missing_prompt_version_is_a_load_error(self):
+        """Lets one except clause catch a missing prompt version too."""
+        cause = PrefactorValidationError(
+            MISSING_MESSAGE, "agent_prompt_version_missing", 400, {}
+        )
+
+        error = AgentPromptVersionMissingError("Missing", cause=cause)
+
+        assert isinstance(error, AgentPromptLoadError)
+        assert error.cause is cause
 
 
 class TestPromptVersionMissingError:
@@ -287,6 +324,43 @@ class TestCreateAgentInstancePromptVersion:
         instances = _StubAgentInstances(error=error)
 
         with pytest.raises(PrefactorApiError) as raised:
+            await _create_instance(instances)
+
+        assert raised.value is error
+
+    @pytest.mark.asyncio
+    async def test_unreadable_prompt_version_raises_a_load_error(self):
+        """Raises AgentPromptLoadError when the prompt version can't be read."""
+        try:
+            AgentPromptVersion.model_validate({"id": "apv-1"})
+        except ValidationError as exc:
+            validation_error = exc
+        error = PrefactorResponseContractError(
+            "Invalid agent_prompt_version in response for agent_instances.register",
+            cause=validation_error,
+        )
+        instances = _StubAgentInstances(error=error)
+
+        with pytest.raises(AgentPromptLoadError) as raised:
+            await _create_instance(instances)
+
+        assert not isinstance(raised.value, AgentPromptVersionMissingError)
+        assert raised.value.cause is error
+        assert raised.value.__cause__ is error
+        assert str(raised.value).startswith(
+            "Could not load the agent prompt from Prefactor: "
+        )
+
+    @pytest.mark.asyncio
+    async def test_other_unreadable_responses_are_raised_unchanged(self):
+        """Raises an unreadable instance in the response as it is."""
+        error = PrefactorResponseContractError(
+            "Invalid response payload for agent_instances.register",
+            cause=ValueError("bad"),
+        )
+        instances = _StubAgentInstances(error=error)
+
+        with pytest.raises(PrefactorResponseContractError) as raised:
             await _create_instance(instances)
 
         assert raised.value is error

@@ -13,14 +13,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import Any, TypeVar
 
-from prefactor_http.exceptions import PrefactorApiError
+from prefactor_http.exceptions import PrefactorApiError, PrefactorResponseContractError
+from prefactor_http.models.agent_prompt_version import AgentPromptVersion
+from pydantic import ValidationError
 
-from .exceptions import AgentPromptVersionMissingError
-
-if TYPE_CHECKING:
-    from prefactor_http.models.agent_prompt_version import AgentPromptVersion
+from .exceptions import AgentPromptLoadError, AgentPromptVersionMissingError
 
 ToolsT = TypeVar("ToolsT")
 
@@ -126,20 +125,24 @@ class AgentPrompt:
         """Return copies of ``tools`` with the stored descriptions applied.
 
         Tools are matched by name and parameters by top-level name. Anything
-        without a stored description keeps the description in code, so when
-        the agent is not prompt_managed the tools come back unchanged. The
-        tools passed in are not changed.
+        without a stored description keeps the description in code. The tools
+        passed in are not changed. When there is no prompt version, because
+        the agent is not prompt_managed, ``tools`` is returned as it is.
 
         Args:
             tools: Tools in the form the integration uses.
 
         Returns:
-            Copies of the tools with the stored descriptions applied.
+            Copies of the tools with the stored descriptions applied, or
+            ``tools`` itself when there is no prompt version.
 
         Raises:
-            NotImplementedError: If the integration that created this prompt
-                doesn't support stored tool descriptions.
+            NotImplementedError: If there is a prompt version and the
+                integration that created this prompt doesn't support stored
+                tool descriptions.
         """
+        if self.prompt_version is None:
+            return tools
         if self._tool_applier is None:
             raise NotImplementedError(
                 "This Prefactor integration does not support stored tool descriptions."
@@ -173,10 +176,38 @@ def prompt_version_missing_error(
     )
 
 
+def agent_prompt_load_error(error: BaseException) -> AgentPromptLoadError | None:
+    """Recognise a register error that means the prompt couldn't be loaded.
+
+    Args:
+        error: An error raised while registering an agent instance.
+
+    Returns:
+        An :class:`AgentPromptVersionMissingError` when the agent is
+        prompt_managed and has no prompt version, an
+        :class:`AgentPromptLoadError` when Prefactor returned a prompt
+        version that can't be read, otherwise None.
+    """
+    missing = prompt_version_missing_error(error)
+    if missing is not None:
+        return missing
+    if (
+        isinstance(error, PrefactorResponseContractError)
+        and isinstance(error.cause, ValidationError)
+        and error.cause.title == AgentPromptVersion.__name__
+    ):
+        return AgentPromptLoadError(
+            f"Could not load the agent prompt from Prefactor: {error}",
+            cause=error,
+        )
+    return None
+
+
 __all__ = [
     "PROMPT_VERSION_MISSING_CODE",
     "AgentPrompt",
     "ToolDescription",
     "ToolDescriptionApplier",
+    "agent_prompt_load_error",
     "prompt_version_missing_error",
 ]

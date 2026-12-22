@@ -35,7 +35,7 @@ from .managers.agent_instance import AgentInstanceManager
 from .managers.span import SpanManager
 from .monitoring.termination_monitor import TerminationMonitor
 from .operations import Operation, OperationType
-from .prompt import prompt_version_missing_error
+from .prompt import agent_prompt_load_error
 from .queue.base import Queue
 from .queue.executor import TaskExecutor
 from .queue.memory import InMemoryQueue
@@ -446,6 +446,13 @@ class PrefactorCoreClient:
             ValueError: If no schema version provided and registry not configured.
             AgentPromptVersionMissingError: If the agent is prompt_managed and
                 its environment has no prompt version.
+            AgentPromptLoadError: If Prefactor returned a prompt version that
+                can't be read. This is also the base class of
+                AgentPromptVersionMissingError.
+
+        Other errors from registering, such as a network or server error, are
+        raised as they are. When you run the agent with its stored prompt,
+        treat any error here as the prompt not being loaded.
         """
         self._ensure_initialized()
         self._raise_if_telemetry_failed()
@@ -496,9 +503,9 @@ class PrefactorCoreClient:
                 external_identifier=external_identifier,
             )
         except Exception as exc:
-            missing = prompt_version_missing_error(exc)
-            if missing is not None:
-                raise missing from exc
+            load_error = agent_prompt_load_error(exc)
+            if load_error is not None:
+                raise load_error from exc
             raise
 
         self._set_current_instance(registered.id)

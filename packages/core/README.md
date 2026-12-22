@@ -131,11 +131,19 @@ async with handle.span("agent:llm") as span:
 #### Stored prompts
 
 When the agent is `prompt_managed`, Prefactor returns the prompt version the
-run must use when it registers. `create_agent_instance` raises
-`AgentPromptVersionMissingError` if the agent's environment has no prompt
-version, which Prefactor reports with the error code
-`agent_prompt_version_missing`. Any other failure to register, such as a
-network error, is raised as it is.
+run must use when it registers. `create_agent_instance` raises:
+
+- `AgentPromptVersionMissingError` if the agent's environment has no prompt
+  version, which Prefactor reports with the error code
+  `agent_prompt_version_missing`.
+- `AgentPromptLoadError` if Prefactor returned a prompt version that can't be
+  read. `AgentPromptVersionMissingError` is a subclass of it.
+
+Any other failure to register, such as a network error, is raised as it is,
+because `create_agent_instance` also registers runs that don't use a stored
+prompt. The LangChain middleware's `agent_prompt()` raises
+`AgentPromptLoadError` for every failure, with the underlying error as its
+`cause`.
 
 ```python
 handle.prompt_version  # -> AgentPromptVersion | None
@@ -146,6 +154,10 @@ system_prompt = prompt.system_prompt or MY_SYSTEM_PROMPT  # may be None
 user_message = prompt.user_message or MY_USER_MESSAGE  # may be None
 prompt.tool_descriptions  # {tool name: ToolDescription}
 ```
+
+`prompt.tools(tools)` applies stored tool descriptions through the integration
+that created the prompt. When there is no prompt version, it returns `tools` as
+they are.
 
 The SDK has no built-in fallback prompt. We recommend that if registering the
 run raises, you don't run the agent, because it doesn't have its current

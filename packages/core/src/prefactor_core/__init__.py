@@ -10,6 +10,7 @@ from .client import PrefactorCoreClient
 from .config import PrefactorCoreConfig, QueueConfig
 from .context_stack import SpanContextStack
 from .exceptions import (
+    AgentPromptLoadError,
     AgentPromptVersionMissingError,
     ClientAlreadyInitializedError,
     ClientNotInitializedError,
@@ -56,6 +57,7 @@ __all__ = [
     "SpanNotFoundError",
     "PrefactorTelemetryFailureError",
     "PrefactorTerminatedError",
+    "AgentPromptLoadError",
     "AgentPromptVersionMissingError",
     # Prompts
     "AgentPrompt",
