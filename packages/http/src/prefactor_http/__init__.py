@@ -50,8 +50,15 @@ from prefactor_http.models.agent_instance import (
     FinishInstanceRequest,
     QualitySchemaDetails,
     QualitySchemaForCreate,
+    RegisteredAgentInstance,
     RuntimeEnvironment,
     SpanTypeSchemaForCreate,
+)
+from prefactor_http.models.agent_prompt_version import (
+    AgentPromptVersion,
+    AgentPromptVersionContent,
+    AgentPromptVersionTool,
+    AgentPromptVersionToolParameter,
 )
 from prefactor_http.models.agent_span import AgentSpan
 from prefactor_http.models.base import ApiResponse
@@ -61,7 +68,12 @@ from prefactor_http.models.bulk import (
     BulkRequest,
     BulkResponse,
 )
-from prefactor_http.models.types import AgentStatus, FinishStatus, InstancePurpose
+from prefactor_http.models.types import (
+    AgentStatus,
+    ExecutionMode,
+    FinishStatus,
+    InstancePurpose,
+)
 
 __all__ = [
     # Main client
@@ -80,6 +92,7 @@ __all__ = [
     # Type definitions
     "AgentStatus",
     "FinishStatus",
+    "ExecutionMode",
     "InstancePurpose",
     # AgentInstance models
     "AgentInstance",
@@ -90,8 +103,14 @@ __all__ = [
     "FinishInstanceRequest",
     "QualitySchemaDetails",
     "QualitySchemaForCreate",
+    "RegisteredAgentInstance",
     "RuntimeEnvironment",
     "SpanTypeSchemaForCreate",
+    # AgentPromptVersion models
+    "AgentPromptVersion",
+    "AgentPromptVersionContent",
+    "AgentPromptVersionTool",
+    "AgentPromptVersionToolParameter",
     # AgentSpan models
     "AgentSpan",
     # Base models

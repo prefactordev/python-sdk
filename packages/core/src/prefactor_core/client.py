@@ -20,7 +20,7 @@ from prefactor_http.exceptions import (
     is_permanent_http_error,
     is_transient_http_error,
 )
-from prefactor_http.models.types import InstancePurpose
+from prefactor_http.models.types import ExecutionMode, InstancePurpose
 
 from ._version import PACKAGE_NAME as CORE_PACKAGE_NAME
 from ._version import PACKAGE_VERSION as CORE_PACKAGE_VERSION
@@ -35,6 +35,7 @@ from .managers.agent_instance import AgentInstanceManager
 from .managers.span import SpanManager
 from .monitoring.termination_monitor import TerminationMonitor
 from .operations import Operation, OperationType
+from .prompt import agent_prompt_load_error
 from .queue.base import Queue
 from .queue.executor import TaskExecutor
 from .queue.memory import InMemoryQueue
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
     from .managers.agent_instance import AgentInstanceHandle
 
 logger = logging.getLogger(__name__)
+EXECUTION_MODES: tuple[ExecutionMode, ...] = ("remote", "prompt_managed")
 CORE_SDK_HEADER_ENTRY = f"{CORE_PACKAGE_NAME}@{CORE_PACKAGE_VERSION}"
 
 
@@ -414,6 +416,7 @@ class PrefactorCoreClient:
         environment_id: str | None = None,
         purpose: InstancePurpose | None = None,
         external_identifier: str | None = None,
+        execution_mode: ExecutionMode = "remote",
     ) -> "AgentInstanceHandle":
         """Create a new agent instance.
 
@@ -436,17 +439,48 @@ class PrefactorCoreClient:
                 instance in an external system (unique per agent).
             purpose: Why this instance ran — ``"live"``, ``"smoke_test"``,
                 or ``"eval"``. Omitted (None) lets the API default to ``"live"``.
+            execution_mode: How this agent version runs, sent as
+                ``agent_version["execution_mode"]``. Use ``"prompt_managed"``
+                when the run uses the prompt version Prefactor returns, and
+                ``"remote"`` (the default) when the prompt is in your own code.
+                Only a prompt_managed run gets a prompt version.
 
         Returns:
             AgentInstanceHandle for the created instance.
 
         Raises:
             ClientNotInitializedError: If the client is not initialized.
-            ValueError: If no schema version provided and registry not configured.
+            ValueError: If no schema version provided and registry not
+                configured, if execution_mode isn't ``"remote"`` or
+                ``"prompt_managed"``, or if ``agent_version`` has a different
+                ``execution_mode``.
+            AgentPromptVersionMissingError: If execution_mode is
+                prompt_managed and the environment has no prompt version.
+            AgentPromptLoadError: If Prefactor returned a prompt version that
+                can't be read. This is also the base class of
+                AgentPromptVersionMissingError.
+
+        Other errors from registering, such as a network or server error, are
+        raised as they are. When you run the agent with its stored prompt,
+        treat any error here as the prompt not being loaded.
         """
         self._ensure_initialized()
         self._raise_if_telemetry_failed()
         assert self._instance_manager is not None
+
+        if execution_mode not in EXECUTION_MODES:
+            raise ValueError(
+                f"execution_mode must be 'remote' or 'prompt_managed', "
+                f"not {execution_mode!r}"
+            )
+        given_mode = agent_version.get("execution_mode", execution_mode)
+        if given_mode != execution_mode:
+            raise ValueError(
+                f"agent_version has execution_mode {given_mode!r} but the "
+                f"execution_mode argument is {execution_mode!r}. Set it with "
+                "the execution_mode argument."
+            )
+        agent_version = {**agent_version, "execution_mode": execution_mode}
 
         # Auto-inject runtime_environment if the caller didn't provide one.
         # This ensures every agent version carries OS, runtime, and SDK
@@ -482,21 +516,28 @@ class PrefactorCoreClient:
         # Import here to avoid circular import
         from .managers.agent_instance import AgentInstanceHandle
 
-        instance_id = await self._instance_manager.register(
-            agent_id=agent_id,
-            agent_version=agent_version,
-            agent_schema_version=final_schema_version,
-            instance_id=instance_id,
-            environment_id=environment_id,
-            purpose=purpose,
-            external_identifier=external_identifier,
-        )
+        try:
+            registered = await self._instance_manager.register_instance(
+                agent_id=agent_id,
+                agent_version=agent_version,
+                agent_schema_version=final_schema_version,
+                instance_id=instance_id,
+                environment_id=environment_id,
+                purpose=purpose,
+                external_identifier=external_identifier,
+            )
+        except Exception as exc:
+            load_error = agent_prompt_load_error(exc)
+            if load_error is not None:
+                raise load_error from exc
+            raise
 
-        self._set_current_instance(instance_id)
+        self._set_current_instance(registered.id)
 
         return AgentInstanceHandle(
-            instance_id=instance_id,
+            instance_id=registered.id,
             client=self,
+            prompt_version=getattr(registered, "agent_prompt_version", None),
         )
 
     async def create_span(

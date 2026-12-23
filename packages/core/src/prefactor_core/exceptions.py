@@ -75,6 +75,42 @@ class PrefactorTerminatedError(PrefactorCoreError):
         self.reason = reason
 
 
+class AgentPromptLoadError(PrefactorCoreError):
+    """Raised when the agent's prompt can't be loaded from Prefactor.
+
+    Causes include a network error, a timeout, an authentication or server
+    error, and a prompt version that can't be read. The underlying error is
+    ``cause``.
+
+    Don't run the agent when this is raised: it doesn't have its current
+    prompt. To run it anyway, catch this error and use your own prompt. The
+    run won't be recorded.
+
+    Args:
+        message: Human-readable error message.
+        cause: The underlying error.
+    """
+
+    def __init__(self, message: str, *, cause: BaseException) -> None:
+        super().__init__(message)
+        self.cause = cause
+
+
+class AgentPromptVersionMissingError(AgentPromptLoadError):
+    """Raised when Prefactor refuses to register a run with no prompt version.
+
+    Prefactor refuses to register a prompt_managed run when the agent's
+    environment has no prompt version. Set one in Prefactor, or register the
+    run with execution_mode "remote" and keep its prompt in your code.
+
+    It is an :class:`AgentPromptLoadError`, so catching that catches this too.
+
+    Args:
+        message: Human-readable error message.
+        cause: The API error Prefactor returned.
+    """
+
+
 __all__ = [
     "PrefactorCoreError",
     "ClientNotInitializedError",
@@ -84,4 +120,6 @@ __all__ = [
     "SpanNotFoundError",
     "PrefactorTelemetryFailureError",
     "PrefactorTerminatedError",
+    "AgentPromptLoadError",
+    "AgentPromptVersionMissingError",
 ]

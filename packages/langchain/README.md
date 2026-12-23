@@ -81,6 +81,85 @@ await middleware.close()  # closes the agent instance only
 await client.close()
 ```
 
+### Stored prompts and tool descriptions
+
+To run an agent with the prompt stored in Prefactor, create the middleware
+with `execution_mode="prompt_managed"`. Each run then registers as
+`prompt_managed` and must use the prompt version Prefactor gives it. The
+default, `"remote"`, is for agents whose prompt is in their own code, and
+those runs don't get a prompt version. The middleware sends this setting as
+`agent_version.execution_mode` every time it registers a run.
+
+Call `agent_prompt()` at the start of the run, before the agent's first model
+call. It registers the run, and the middleware then traces the agent under
+that run.
+
+```python
+middleware = PrefactorMiddleware.from_config(
+    api_url="https://app.prefactorai.com",
+    api_token="your-api-token",
+    agent_id="my-agent",
+    execution_mode="prompt_managed",
+)
+
+prompt = await middleware.agent_prompt()
+
+agent = create_agent(
+    model="openai:gpt-4o",
+    tools=prompt.tools([lookup_order, send_email]),
+    system_prompt=prompt.system_prompt or SYSTEM_PROMPT,
+    middleware=[middleware],
+)
+result = await agent.ainvoke({"messages": [...]})
+
+# End the run. The next agent_prompt() call registers a new one.
+await middleware.close()
+```
+
+- `prompt.system_prompt` and `prompt.user_message` are the stored values as
+  they are. Either may be `None`, and both are when the run isn't
+  `prompt_managed`, so give your own value for that case.
+- `prompt.tools(tools)` returns copies of LangChain tools with the stored tool
+  descriptions and top-level parameter descriptions applied, matched by name.
+  Each tool keeps its own args schema and validation. Tools and parameters
+  without a stored description keep the description in code. When the run
+  isn't `prompt_managed`, it returns `tools` as they are.
+  `apply_tool_descriptions(tools, prompt.tool_descriptions)` does the same.
+- `prompt.prompt_version` says which prompt version is in use, or is `None`
+  when the run isn't `prompt_managed`.
+
+If `agent_prompt()` can't load the prompt from Prefactor, it raises
+`AgentPromptLoadError` (from `prefactor_core`), with the underlying error, such
+as a network, timeout, authentication or server error, as its `cause`. If the
+run is `prompt_managed` but the environment has no prompt version, it raises
+`AgentPromptVersionMissingError`, which is a subclass of
+`AgentPromptLoadError`. The SDK has no built-in fallback prompt.
+
+`close()` ends the current run. You can reuse the middleware: call
+`agent_prompt()` again at the start of the next run and it registers a new
+run. A middleware from `from_config()` opens a new client for it. With a
+middleware you created from an `instance`, `close()` doesn't finish that
+instance, and `agent_prompt()` keeps returning its prompt.
+
+We recommend that if `agent_prompt()` raises, you don't run the agent, because
+it doesn't have its current prompt. If you choose to run it anyway, catch
+`AgentPromptLoadError` and use your own prompt. The run won't be recorded:
+the middleware calls the model and tools as usual but doesn't trace them or
+register a run. The next run is recorded again after you call `close()` or
+`agent_prompt()`.
+
+```python
+from prefactor_core import AgentPromptLoadError
+
+try:
+    prompt = await middleware.agent_prompt()
+    system_prompt = prompt.system_prompt or SYSTEM_PROMPT
+    tools = prompt.tools(tools)
+except AgentPromptLoadError:
+    logger.exception("Running without the stored prompt")
+    system_prompt = SYSTEM_PROMPT
+```
+
 ### SchemaRegistry composition
 
 Use a shared ``SchemaRegistry`` when you want custom workflow span types and

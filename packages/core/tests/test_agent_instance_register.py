@@ -124,3 +124,58 @@ async def test_create_agent_instance_without_agent_id_uses_deployment_schema_fal
     assert call["agent_schema_version"]["external_identifier"].startswith(
         "auto-deployment-"
     )
+
+
+async def _register_with(**kwargs) -> dict:
+    stub_http = _StubHttpClient()
+    with patch("prefactor_core.client.PrefactorHttpClient", return_value=stub_http):
+        async with PrefactorCoreClient(_make_config()) as client:
+            await client.create_agent_instance(
+                agent_id="agent-1",
+                agent_schema_version={"span_schemas": {}},
+                **kwargs,
+            )
+    return stub_http.agent_instances.register_calls[0]["agent_version"]
+
+
+@pytest.mark.asyncio
+async def test_create_agent_instance_registers_as_remote_by_default():
+    """Sends agent_version.execution_mode "remote" when none is given."""
+    agent_version = await _register_with(agent_version={"name": "v1"})
+    assert agent_version["execution_mode"] == "remote"
+
+
+@pytest.mark.asyncio
+async def test_create_agent_instance_sends_prompt_managed_execution_mode():
+    """Sends agent_version.execution_mode "prompt_managed" when asked to."""
+    agent_version = await _register_with(
+        agent_version={"name": "v1"}, execution_mode="prompt_managed"
+    )
+    assert agent_version["execution_mode"] == "prompt_managed"
+    assert agent_version["name"] == "v1"
+
+
+@pytest.mark.asyncio
+async def test_create_agent_instance_accepts_a_matching_execution_mode_in_the_dict():
+    """Accepts agent_version["execution_mode"] when it matches the argument."""
+    agent_version = await _register_with(
+        agent_version={"name": "v1", "execution_mode": "prompt_managed"},
+        execution_mode="prompt_managed",
+    )
+    assert agent_version["execution_mode"] == "prompt_managed"
+
+
+@pytest.mark.asyncio
+async def test_create_agent_instance_rejects_a_different_execution_mode_in_the_dict():
+    """Raises when agent_version["execution_mode"] differs from the argument."""
+    with pytest.raises(ValueError, match="execution_mode"):
+        await _register_with(
+            agent_version={"name": "v1", "execution_mode": "prompt_managed"},
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_agent_instance_rejects_an_unknown_execution_mode():
+    """Raises for an execution_mode other than "remote" or "prompt_managed"."""
+    with pytest.raises(ValueError, match="execution_mode"):
+        await _register_with(agent_version={"name": "v1"}, execution_mode="hosted")

@@ -12,7 +12,9 @@ from prefactor_http.models.agent_instance import (
     AgentInstance,
     AgentInstanceRecordQuality,
     FinishInstanceRequest,
+    RegisteredAgentInstance,
 )
+from prefactor_http.models.agent_prompt_version import AgentPromptVersion
 from prefactor_http.models.base import ApiResponse
 from prefactor_http.models.types import FinishStatus, InstancePurpose
 
@@ -63,6 +65,25 @@ class AgentInstanceClient:
             ) from exc
         return api_response.details
 
+    def _parse_register_response(self, response: dict) -> RegisteredAgentInstance:
+        """Parse a register response, including its agent prompt version."""
+        instance = self._parse_response(response, "agent_instances.register")
+        try:
+            prompt_version = response.get("agent_prompt_version")
+            return RegisteredAgentInstance(
+                **instance.model_dump(),
+                agent_prompt_version=(
+                    None
+                    if prompt_version is None
+                    else AgentPromptVersion.model_validate(prompt_version)
+                ),
+            )
+        except ValidationError as exc:
+            raise PrefactorResponseContractError(
+                "Invalid agent_prompt_version in response for agent_instances.register",
+                cause=exc,
+            ) from exc
+
     async def register(
         self,
         agent_version: dict,
@@ -74,7 +95,7 @@ class AgentInstanceClient:
         update_current_version: bool = True,
         purpose: InstancePurpose | None = None,
         external_identifier: str | None = None,
-    ) -> AgentInstance:
+    ) -> RegisteredAgentInstance:
         """Register a new agent instance.
 
         POST /api/v1/agent_instance/register
@@ -82,7 +103,9 @@ class AgentInstanceClient:
         Args:
             agent_id: Agent ID. Omit when using a deployment-scoped token.
             agent_version: Version info dict with name, external_identifier,
-                description
+                description and execution_mode. Set execution_mode to
+                ``"prompt_managed"`` to get the stored prompt version back;
+                the API defaults it to ``"remote"``.
             agent_schema_version: Schema version dict with external_identifier
                 and span type definitions (span_type_schemas, span_schemas,
                 and/or span_result_schemas)
@@ -98,10 +121,14 @@ class AgentInstanceClient:
                 or ``"eval"``. Omitted (None) lets the API default to ``"live"``.
 
         Returns:
-            The created agent instance
+            The created agent instance, with the prompt version it must use
+            in ``agent_prompt_version``. That is None unless
+            ``agent_version["execution_mode"]`` is ``"prompt_managed"``.
 
         Raises:
-            PrefactorApiError: On API errors
+            PrefactorApiError: On API errors, including when execution_mode
+                is prompt_managed and the environment has no prompt version
+                (code ``agent_prompt_version_missing``)
             PrefactorValidationError: On validation errors
         """
         if idempotency_key is not None:
@@ -131,7 +158,7 @@ class AgentInstanceClient:
             json_data=payload,
         )
 
-        return self._parse_response(response, "agent_instances.register")
+        return self._parse_register_response(response)
 
     async def start(
         self,

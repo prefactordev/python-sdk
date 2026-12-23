@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any, AsyncContextManager, Callable, cast
 from langchain.agents.middleware import AgentMiddleware
 from prefactor_core import (
     AgentInstanceHandle,
+    AgentPrompt,
+    AgentPromptLoadError,
     PrefactorCoreClient,
     PrefactorCoreConfig,
     PrefactorTelemetryFailureError,
@@ -21,6 +23,7 @@ from prefactor_core import (
     warn_missing_adaptor_config,
 )
 from prefactor_http.config import HttpClientConfig
+from prefactor_http.models.types import ExecutionMode
 
 if TYPE_CHECKING:
     pass
@@ -31,6 +34,7 @@ from ._version import PACKAGE_VERSION as LANGCHAIN_PACKAGE_VERSION
 from .metadata_extractor import extract_token_usage
 from .schemas import LangChainToolSchemaConfig, register_langchain_schemas
 from .spans import AgentSpan, LLMSpan, ToolSpan
+from .tool_descriptions import apply_tool_descriptions
 
 logger = logging.getLogger("prefactor_langchain.middleware")
 LANGCHAIN_SDK_HEADER_ENTRY = f"{LANGCHAIN_PACKAGE_NAME}@{LANGCHAIN_PACKAGE_VERSION}"
@@ -180,6 +184,7 @@ class PrefactorMiddleware(AgentMiddleware):
         instance: AgentInstanceHandle | None = None,
         tool_schemas: Mapping[str, LangChainToolSchemaConfig | Mapping[str, Any]]
         | None = None,
+        execution_mode: ExecutionMode = "remote",
     ):
         """Initialize the middleware with a pre-configured client or instance.
 
@@ -196,6 +201,13 @@ class PrefactorMiddleware(AgentMiddleware):
                 When provided, the caller is responsible for the instance
                 lifecycle (``start()`` / ``finish()``). ``client`` must be
                 ``None`` when this is set.
+            tool_schemas: Optional per-tool schema configuration for
+                tool-specific span types.
+            execution_mode: How the agent version runs, sent when the
+                middleware registers a run. Use ``"prompt_managed"`` when the
+                agent uses the prompt version from :meth:`agent_prompt`, and
+                ``"remote"`` (the default) when its prompt is in your code.
+                Ignored when ``instance`` is provided.
 
         Raises:
             ValueError: If neither or both of ``client`` and ``instance`` are
@@ -209,10 +221,12 @@ class PrefactorMiddleware(AgentMiddleware):
             self._client = None
             self._agent_id = agent_id
             self._agent_name = agent_name
+            self._execution_mode: ExecutionMode = execution_mode
             self._environment_id: str | None = None
             self._instance = instance
             self._owns_instance = False
             self._owns_client = False
+            self._client_config: PrefactorCoreConfig | None = None
             self._agent_span_cm: AsyncContextManager[SpanContext] | None = None
             self._agent_span_context: SpanContext | None = None
             self._agent_span_id: str | None = None
@@ -224,6 +238,9 @@ class PrefactorMiddleware(AgentMiddleware):
                 self._register_tool_schemas(None, tool_schemas) if tool_schemas else {}
             )
             self._get_termination_event = None
+            self._init_lock: asyncio.Lock | None = None
+            self._init_lock_loop: asyncio.AbstractEventLoop | None = None
+            self._prompt_load_failed = False
             return
 
         if client is None:
@@ -245,11 +262,13 @@ class PrefactorMiddleware(AgentMiddleware):
         self._client = client
         self._agent_id = agent_id
         self._agent_name = agent_name
+        self._execution_mode = execution_mode
         self._environment_id = None
 
         self._instance: AgentInstanceHandle | None = None
         self._owns_instance = True
         self._owns_client = False
+        self._client_config = None
 
         self._agent_span_cm: AsyncContextManager[SpanContext] | None = None
         self._agent_span_context: SpanContext | None = None
@@ -260,6 +279,9 @@ class PrefactorMiddleware(AgentMiddleware):
         self._pending_emit_error: Exception | None = None
         self._tool_span_types = {}
         self._get_termination_event = None
+        self._init_lock = None
+        self._init_lock_loop = None
+        self._prompt_load_failed = False
 
         if tool_schemas:
             self._tool_span_types = self._register_tool_schemas(client, tool_schemas)
@@ -308,6 +330,7 @@ class PrefactorMiddleware(AgentMiddleware):
         include_langchain_schemas: bool = True,
         tool_schemas: Mapping[str, LangChainToolSchemaConfig | Mapping[str, Any]]
         | None = None,
+        execution_mode: ExecutionMode = "remote",
     ) -> "PrefactorMiddleware":
         """Factory method to create middleware from configuration.
 
@@ -325,6 +348,10 @@ class PrefactorMiddleware(AgentMiddleware):
                 automatically register LangChain-specific schemas.
             tool_schemas: Optional per-tool schema configuration for tool-specific
                 span types.
+            execution_mode: How the agent version runs, sent when the
+                middleware registers a run. Use ``"prompt_managed"`` when the
+                agent uses the prompt version from :meth:`agent_prompt`, and
+                ``"remote"`` (the default) when its prompt is in your code.
 
         Returns:
             A configured PrefactorMiddleware instance with lazy initialization.
@@ -364,10 +391,12 @@ class PrefactorMiddleware(AgentMiddleware):
         middleware._client = client
         middleware._agent_id = agent_id
         middleware._agent_name = agent_name
+        middleware._execution_mode = execution_mode
         middleware._environment_id = environment_id
         middleware._instance = None
         middleware._owns_instance = True
         middleware._owns_client = True
+        middleware._client_config = config
         middleware._agent_span_cm = None
         middleware._agent_span_context = None
         middleware._agent_span_id = None
@@ -377,6 +406,9 @@ class PrefactorMiddleware(AgentMiddleware):
         middleware._pending_emit_error = None
         middleware._tool_span_types = tool_span_types
         middleware._get_termination_event = None
+        middleware._init_lock = None
+        middleware._init_lock_loop = None
+        middleware._prompt_load_failed = False
         logger.debug("PrefactorMiddleware created via from_config()")
         return middleware
 
@@ -411,9 +443,59 @@ class PrefactorMiddleware(AgentMiddleware):
         Raises:
             ValueError: If client is not available.
         """
+        instance = await self._get_or_register(skip_after_prompt_failure=False)
+        assert instance is not None
+        return instance
+
+    async def _instance_for_tracing(self) -> AgentInstanceHandle | None:
+        """Return the run to trace under, registering it if needed.
+
+        Returns None when :meth:`agent_prompt` failed for this run, so the
+        caller runs without tracing. Registering then would record the run
+        against a prompt it didn't use, or fail again.
+        """
+        return await self._get_or_register(skip_after_prompt_failure=True)
+
+    async def _get_or_register(
+        self, *, skip_after_prompt_failure: bool
+    ) -> AgentInstanceHandle | None:
+        """Return the current run, or register one if there is none."""
         if self._instance is not None:
             return self._instance
 
+        # Two first calls can run at the same time, for example agent_prompt()
+        # and a hook. The lock makes the second one wait and reuse the run the
+        # first one registers.
+        async with self._get_init_lock():
+            if self._instance is not None:
+                return self._instance
+            if skip_after_prompt_failure and self._prompt_load_failed:
+                return None
+            return await self._register_and_start()
+
+    def _get_init_lock(self) -> asyncio.Lock:
+        """Return the lock for first calls, made for the running event loop."""
+        loop = asyncio.get_running_loop()
+        if self._init_lock is None or self._init_lock_loop is not loop:
+            self._init_lock = asyncio.Lock()
+            self._init_lock_loop = loop
+        return self._init_lock
+
+    async def _register_and_start(self) -> AgentInstanceHandle:
+        """Register a new run and start it.
+
+        Returns:
+            The agent instance handle.
+
+        Raises:
+            ValueError: If client is not available.
+        """
+        if self._client is None and self._client_config is not None:
+            # close() closed the client this middleware owns, so open a new one
+            # for the next run.
+            self._client = PrefactorCoreClient(
+                self._client_config, sdk_header_entry=LANGCHAIN_SDK_HEADER_ENTRY
+            )
         if self._client is None:
             raise ValueError("Client is not available - middleware has been closed")
 
@@ -448,7 +530,7 @@ class PrefactorMiddleware(AgentMiddleware):
         # Create agent instance.  agent_version fields are immutable once
         # stored by the API, so both name and external_identifier must be
         # derived deterministically from the schema content.
-        self._instance = await self._client.create_agent_instance(
+        instance = await self._client.create_agent_instance(
             agent_id=self._agent_id,
             agent_version={
                 "name": agent_version_name,
@@ -457,10 +539,19 @@ class PrefactorMiddleware(AgentMiddleware):
             agent_schema_version=None,  # Will use registry if available
             external_schema_version_id=schema_version_id,
             environment_id=self._environment_id,
+            execution_mode=self._execution_mode,
         )
 
+        # Keep the instance only once it has started, so a failed start
+        # doesn't leave a half-set instance for later calls to reuse. The run
+        # is registered by then, so finish it rather than leave it open.
+        try:
+            await instance.start()
+        except BaseException:
+            await self._finish_unstarted_instance(instance)
+            raise
+        self._instance = instance
         self._owns_instance = True
-        await self._instance.start()
         if (
             self._client is not None
             and hasattr(self._client, "_termination_monitor")
@@ -472,16 +563,102 @@ class PrefactorMiddleware(AgentMiddleware):
         logger.debug("Initialized agent instance %s", self._instance.id)
         return self._instance
 
+    async def _finish_unstarted_instance(self, instance: AgentInstanceHandle) -> None:
+        """Finish a run that registered but failed to start, as far as possible.
+
+        Finishing also clears the client's current instance. A failure here
+        is logged, so the caller can raise the error from the failed start.
+        """
+        try:
+            await instance.finish("failed")
+        except Exception:
+            logger.warning(
+                "Could not finish agent instance %s after it failed to start",
+                instance.id,
+                exc_info=True,
+            )
+
     async def ensure_initialized(self) -> AgentInstanceHandle:
         """Initialize the middleware and return the agent instance handle."""
         return await self._ensure_initialized()
 
+    async def agent_prompt(self) -> AgentPrompt:
+        """Register this run and return the prompt stored for it.
+
+        Call this at the start of each run, before the agent's first model
+        call. It registers the run with Prefactor, and the middleware's hooks
+        then use that run rather than registering another.
+
+        When the middleware's execution_mode is "prompt_managed", Prefactor
+        returns the prompt version the run must use. Its values are returned
+        as stored: any of them may be None, and all of them are when the
+        execution_mode is "remote", so use your own value in that case, for
+        example ``prompt.system_prompt or MY_PROMPT``. Use
+        ``prompt.tools(tools)`` to apply stored tool descriptions to LangChain
+        tools. With a given ``instance``, the prompt is the one that instance
+        registered with.
+
+        If this raises, don't run the agent: it doesn't have its current
+        prompt. If you choose to run it anyway, catch the error and use your
+        own prompt. The run won't be recorded: the middleware's hooks call
+        the model and tools without tracing them, until :meth:`close` or the
+        next call to this method.
+
+        Returns:
+            The stored prompts and tool descriptions.
+
+        Raises:
+            AgentPromptVersionMissingError: If the run is prompt_managed and
+                the environment has no prompt version. It is a subclass of
+                AgentPromptLoadError.
+            AgentPromptLoadError: If the prompt can't be loaded for any other
+                reason, such as a network, timeout, authentication or server
+                error. The underlying error is its ``cause``.
+
+        Example:
+            prompt = await middleware.agent_prompt()
+            agent = create_agent(
+                model,
+                tools=prompt.tools([lookup_order]),
+                system_prompt=prompt.system_prompt or SYSTEM_PROMPT,
+                middleware=[middleware],
+            )
+        """
+        self._prompt_load_failed = False
+        try:
+            instance = await self._ensure_initialized()
+        except AgentPromptLoadError:
+            self._record_prompt_load_failure()
+            raise
+        except Exception as err:
+            self._record_prompt_load_failure()
+            detail = str(err) or type(err).__name__
+            raise AgentPromptLoadError(
+                f"Could not load the agent prompt from Prefactor: {detail}",
+                cause=err,
+            ) from err
+        return instance.agent_prompt(tool_applier=apply_tool_descriptions)
+
+    def _record_prompt_load_failure(self) -> None:
+        """Stop tracing this run, because its prompt couldn't be loaded."""
+        self._prompt_load_failed = True
+        logger.warning(
+            "agent_prompt() couldn't load the prompt, so this run won't be "
+            "recorded in Prefactor"
+        )
+
     async def close(self) -> None:
         """Close the middleware and cleanup resources.
 
-        Awaits all in-flight span-emit tasks first, then closes the agent
-        instance (if we created it) and finally the client.
+        Awaits all in-flight span-emit tasks first, then finishes the agent
+        instance (if we created it) and finally closes the client (if we
+        created it). This ends the current run. The middleware can be used
+        again: the next :meth:`agent_prompt` call or agent run registers a new
+        run, and a middleware from :meth:`from_config` opens a new client for
+        it. A given ``instance`` is left for its owner to finish.
         """
+        self._get_termination_event = None
+        self._prompt_load_failed = False
         captured_error: Exception | None = None
         pending_emit_error = self._pending_emit_error
         self._pending_emit_error = None
@@ -529,7 +706,6 @@ class PrefactorMiddleware(AgentMiddleware):
                 captured_error = self._prefer_shutdown_error(captured_error, exc)
             finally:
                 self._client = None
-                self._owns_client = False
 
         if captured_error is not None:
             raise captured_error
@@ -892,7 +1068,9 @@ class PrefactorMiddleware(AgentMiddleware):
         """
         try:
             self._throw_if_terminated()
-            instance = await self._ensure_initialized()
+            instance = await self._instance_for_tracing()
+            if instance is None:
+                return None
 
             messages = []
             if hasattr(state, "get"):
@@ -1031,7 +1209,9 @@ class PrefactorMiddleware(AgentMiddleware):
             The model response.
         """
         self._throw_if_terminated()
-        instance = await self._ensure_initialized()
+        instance = await self._instance_for_tracing()
+        if instance is None:
+            return await handler(request)
 
         inputs = self._extract_model_inputs(request)
         span_data = LLMSpan(
@@ -1119,7 +1299,9 @@ class PrefactorMiddleware(AgentMiddleware):
             The tool response.
         """
         self._throw_if_terminated()
-        instance = await self._ensure_initialized()
+        instance = await self._instance_for_tracing()
+        if instance is None:
+            return await handler(request)
 
         inputs = self._extract_tool_inputs(request)
         tool_name = inputs.get("tool_name", "unknown_tool")

@@ -30,6 +30,7 @@ from prefactor_langchain.spans import (
     TokenUsage,
     ToolSpan,
 )
+from prefactor_langchain.tool_descriptions import apply_tool_descriptions
 
 __all__ = [
     # Middleware
@@ -37,6 +38,8 @@ __all__ = [
     # Callback handler
     "PrefactorCallbackHandler",
     "LANGCHAIN_SDK_HEADER_ENTRY",
+    # Stored tool descriptions
+    "apply_tool_descriptions",
     # Extractors
     "extract_token_usage",
     "extract_error_info",
